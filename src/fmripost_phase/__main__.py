@@ -4,6 +4,6 @@
 import sys
 
 if __name__ == '__main__':
-    from .cli import fmripost_phase
+    from .cli.run import main
 
-    sys.exit(fmripost_phase())
+    sys.exit(main())

@@ -155,8 +155,7 @@ def _build_parser(**kwargs):
 
     parser = ArgumentParser(
         description=(
-            'fMRIPost-Phase: fMRI POSTprocessing of Phase workflow '
-            f'v{config.environment.version}'
+            f'fMRIPost-Phase: fMRI POSTprocessing of Phase workflow v{config.environment.version}'
         ),
         formatter_class=ArgumentDefaultsHelpFormatter,
         **kwargs,
