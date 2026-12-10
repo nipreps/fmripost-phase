@@ -16,7 +16,7 @@ A (very) high-level view of the simplest pipeline is presented below:
     :graph2use: orig
     :simple_form: yes
 
-    from fmripost_phase.workflows.tests import mock_config
+    from fmripost_phase.utils.docs import mock_config
     from fmripost_phase.workflows.base import init_single_subject_wf
 
     with mock_config():
