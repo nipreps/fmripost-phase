@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2023 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2024 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@
 """Version CLI helpers."""
 
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
@@ -41,7 +41,7 @@ def check_latest():
     latest = None
     date = None
     outdated = None
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     cachefile = Path.home() / '.cache' / 'fmripost_phase' / 'latest'
     try:
         cachefile.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +56,7 @@ def check_latest():
         else:
             try:
                 latest = Version(latest)
-                date = datetime.strptime(date, DATE_FMT).astimezone(timezone.utc)
+                date = datetime.strptime(date, DATE_FMT).astimezone(UTC)
             except (InvalidVersion, ValueError):
                 latest = None
             else:
@@ -66,7 +66,9 @@ def check_latest():
     if latest is None or outdated is True:
         response = None
         with suppress(Exception):
-            response = requests.get(url='https://pypi.org/pypi/fmripost_phase/json', timeout=1.0)
+            response = requests.get(
+                url='https://pypi.org/pypi/fmripost_phase/json', timeout=1.0
+            )
 
         if response and response.status_code == 200:
             versions = [Version(rel) for rel in response.json()['releases'].keys()]

@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2021 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2024 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -20,16 +20,18 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Utility functions for fmriprep_phase."""
+"""Utility functions for fMRIPost-phase."""
 
-from nipype.pipeline import engine as pe
+import logging
+
+LGR = logging.getLogger(__name__)
 
 
 def _get_wf_name(bold_fname, prefix):
     """Derive the workflow name for supplied BOLD file.
 
-    >>> _get_wf_name("/completely/made/up/path/sub-01_task-nback_bold.nii.gz", "aroma")
-    'aroma_task_nback_wf'
+    >>> _get_wf_name("/completely/made/up/path/sub-01_task-nback_bold.nii.gz", "phase")
+    'phase_task_nback_wf'
     >>> _get_wf_name(
     ...     "/completely/made/up/path/sub-01_task-nback_run-01_echo-1_bold.nii.gz",
     ...     "preproc",
@@ -44,8 +46,8 @@ def _get_wf_name(bold_fname, prefix):
     return f'{prefix}_{fname_nosub.replace("-", "_")}_wf'
 
 
-def clean_datasinks(workflow: pe.Workflow) -> pe.Workflow:
-    """Overwrite ``out_path_base`` of smriprep's DataSinks."""
+def clean_datasinks(workflow):
+    """Overwrite ``out_path_base`` of DataSinks and put reportlets in ``figures``."""
     for node in workflow.list_node_names():
         if node.split('.')[-1].startswith('ds_'):
             workflow.get_node(node).interface.out_path_base = ''
@@ -59,6 +61,10 @@ def clean_datasinks(workflow: pe.Workflow) -> pe.Workflow:
 def update_dict(orig_dict, new_dict):
     """Update dictionary with values from another dictionary.
 
+    Values in ``new_dict`` replace those in ``orig_dict``, except for None,
+    which never replaces a value. Lists of the same length (e.g., one file per
+    output space) are merged item by item, by the same rule.
+
     Parameters
     ----------
     orig_dict : dict
@@ -70,13 +76,35 @@ def update_dict(orig_dict, new_dict):
     -------
     updated_dict : dict
         Updated dictionary.
+
+    Examples
+    --------
+    >>> update_dict({'a': 'a1.nii', 'b': 'b1.nii'}, {'a': 'a2.nii', 'b': None, 'c': 'c2.nii'})
+    Updating a from a1.nii to a2.nii
+    {'a': 'a2.nii', 'b': 'b1.nii', 'c': 'c2.nii'}
+    >>> update_dict({'spaces': ['bold.nii', None]}, {'spaces': [None, 'xfm.h5']})
+    {'spaces': ['bold.nii', 'xfm.h5']}
     """
     updated_dict = orig_dict.copy()
     for key, value in new_dict.items():
-        if (orig_dict.get(key) is not None) and (value is not None):
-            print(f'Updating {key} from {orig_dict[key]} to {value}')
-            updated_dict[key].update(value)
-        elif value is not None:
-            updated_dict[key] = value
+        if value is None:
+            continue
+
+        orig_value = orig_dict.get(key)
+        if (
+            isinstance(orig_value, list)
+            and isinstance(value, list)
+            and len(orig_value) == len(value)
+        ):
+            updated_dict[key] = [
+                orig_item if new_item is None else new_item
+                for orig_item, new_item in zip(orig_value, value, strict=True)
+            ]
+            continue
+
+        if orig_value is not None:
+            print(f'Updating {key} from {orig_value} to {value}')
+
+        updated_dict[key] = value
 
     return updated_dict
