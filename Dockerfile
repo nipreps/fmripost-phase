@@ -1,4 +1,4 @@
-# fMRIPost-Phase Docker Container Image distribution
+# fMRIPost-phase Docker Container Image distribution
 #
 # MIT License
 #
@@ -40,7 +40,7 @@ RUN python -m build /src
 #
 
 # Utilities for downloading packages
-FROM ${BASE_IMAGE} as downloader
+FROM ${BASE_IMAGE} AS downloader
 # Bump the date to current to refresh curl/certificates/etc
 RUN echo "2023.07.20"
 RUN apt-get update && \
@@ -53,7 +53,7 @@ RUN apt-get update && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # AFNI
-FROM downloader as afni
+FROM downloader AS afni
 # Bump the date to current to update AFNI
 RUN echo "2023.07.20"
 RUN mkdir -p /opt/afni-latest \
@@ -70,7 +70,7 @@ RUN mkdir -p /opt/afni-latest \
     && find /opt/afni-latest -type f -not -name "3dTshift" -delete
 
 # Connectome Workbench 1.5.0
-FROM downloader as workbench
+FROM downloader AS workbench
 RUN mkdir /opt/workbench && \
     curl -sSLO https://www.humanconnectome.org/storage/app/media/workbench/workbench-linux64-v1.5.0.zip && \
     unzip workbench-linux64-v1.5.0.zip -d /opt && \
@@ -78,8 +78,17 @@ RUN mkdir /opt/workbench && \
     rm -rf /opt/workbench/libs_linux64_software_opengl /opt/workbench/plugins_linux64 && \
     strip --remove-section=.note.ABI-tag /opt/workbench/libs_linux64/libQt5Core.so.5
 
+#
+# Pre-fetch templates
+#
+FROM ghcr.io/astral-sh/uv:python3.14-alpine AS templates
+ENV TEMPLATEFLOW_HOME="/templateflow"
+RUN uv pip install --system templateflow
+COPY scripts/fetch_templates.py fetch_templates.py
+RUN python fetch_templates.py
+
 # Micromamba
-FROM downloader as micromamba
+FROM downloader AS micromamba
 
 # Install a C compiler to build extensions when needed.
 # traits<6.4 wheels are not available for Python 3.11+, but build easily.
@@ -89,7 +98,7 @@ RUN apt-get update && \
 
 WORKDIR /
 # Bump the date to current to force update micromamba
-RUN echo "2024.02.06"
+RUN echo "2026.12.10"
 RUN curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj bin/micromamba
 
 ENV MAMBA_ROOT_PREFIX="/opt/conda"
@@ -102,13 +111,13 @@ RUN micromamba create -y -f /tmp/env.yml && \
 # Check if this is still necessary when updating the base image.
 ENV PATH="/opt/conda/envs/fmripost_phase/bin:$PATH" \
     UV_USE_IO_URING=0
-RUN npm install -g svgo@^3.2.0 bids-validator@^1.14.0 && \
+RUN npm install -g svgo@^3.2.0 bids-validator@1.14.10 && \
     rm -r ~/.npm
 
 #
 # Main stage
 #
-FROM ${BASE_IMAGE} as fmripost_phase
+FROM ${BASE_IMAGE} AS fmripost_phase
 
 # Configure apt
 ENV DEBIAN_FRONTEND="noninteractive" \
@@ -193,12 +202,9 @@ ENV PATH="/opt/conda/envs/fmripost_phase/bin:$PATH" \
     CPATH="/opt/conda/envs/fmripost_phase/include:$CPATH" \
     LD_LIBRARY_PATH="/opt/conda/envs/fmripost_phase/lib:$LD_LIBRARY_PATH"
 
-# Precaching atlases
-COPY scripts/fetch_templates.py fetch_templates.py
-RUN python fetch_templates.py && \
-    rm fetch_templates.py && \
-    find $HOME/.cache/templateflow -type d -exec chmod go=u {} + && \
-    find $HOME/.cache/templateflow -type f -exec chmod go=u {} +
+# Templates that (nearly) every run uses; see scripts/fetch_templates.py
+COPY --link --from=templates /templateflow /home/fmripost_phase/.cache/templateflow
+RUN chmod -R go=u $HOME/.cache/templateflow
 
 # FSL environment
 ENV LANG="C.UTF-8" \
@@ -217,7 +223,7 @@ ENV LANG="C.UTF-8" \
 ENV MKL_NUM_THREADS=1 \
     OMP_NUM_THREADS=1
 
-# Installing fMRIPost-Phase
+# Installing fMRIPost-phase
 COPY --from=src /src/dist/*.whl .
 RUN pip install --no-cache-dir $( ls *.whl )[test]
 
@@ -236,8 +242,8 @@ ARG BUILD_DATE
 ARG VCS_REF
 ARG VERSION
 LABEL org.label-schema.build-date=$BUILD_DATE \
-      org.label-schema.name="fMRIPost-Phase" \
-      org.label-schema.description="fMRIPost-Phase - fMRI post-processing with Phase" \
+      org.label-schema.name="fMRIPost-phase" \
+      org.label-schema.description="fMRIPost-phase - fMRI post-processing with phase data" \
       org.label-schema.url="https://fmripost_phase.org" \
       org.label-schema.vcs-ref=$VCS_REF \
       org.label-schema.vcs-url="https://github.com/nipreps/fmripost_phase" \

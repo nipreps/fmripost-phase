@@ -6,25 +6,27 @@ build-backend = "hatchling.build"
 name = "fmripost-phase"
 description = 'Run phase postprocessing on fMRIPrep derivatives'
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.13"
 license = {file = "LICENSE"}
 keywords = []
 authors = [{name = "The NiPreps Developers", email = "nipreps@gmail.com"}]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Programming Language :: Python",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
+  "acres",
   "fmriprep @ git+https://github.com/nipreps/fmriprep.git@master",
-  "nipype >= 1.8.5",
-  "nireports",
-  "niworkflows",
-  "pybids >= 0.15.6",
-  "sdcflows",
-  "smriprep",
+  "migas >= 0.4.0",
+  "nipype >= 1.12.0",
+  "nireports @ git+https://github.com/nipreps/nireports.git@main",
+  "nitransforms >= 24.0.2",
+  "niworkflows @ git+https://github.com/nipreps/niworkflows.git@main",
+  "pybids >= 0.21",
+  "sdcflows @ git+https://github.com/nipreps/sdcflows.git@main",
+  "smriprep @ git+https://github.com/nipreps/smriprep.git@main",
   "typer",
   "warpkit == 0.1.1",
 ]
@@ -50,9 +52,13 @@ test = [
   "pytest-cov",
   "pytest-env",
 ]
+maint = [
+    "fuzzywuzzy",
+    "python-Levenshtein",
+]
 
 # Aliases
-all = ["fmripost_phase[doc,test]"]
+all = ["fmripost_phase[doc,maint,test]"]
 
 [project.urls]
 Documentation = "https://github.com/nipreps/fmripost-phase#readme"
@@ -76,12 +82,16 @@ exclude = [".git_archival.txt"]  # No longer needed in sdist
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fmripost_phase"]
+exclude = [
+  "tests/data", # Large test data directory
+]
 
 [tool.hatch.envs.default]
 dependencies = [
   "pytest",
   "pytest-cov",
 ]
+
 [tool.hatch.envs.default.scripts]
 cov = "pytest --cov-report=term-missing --cov-config=pyproject.toml --cov=src/fmripost_phase --cov=tests {args}"
 no-cov = "cov --no-cov {args}"
@@ -101,25 +111,19 @@ check = "mypy . {args}"
 [tool.hatch.envs.style]
 detached = true
 dependencies = [
-  "black",
-  "isort",
   "ruff",
 ]
 
 [tool.hatch.envs.style.scripts]
 fix = [
-  "black src/",
   "ruff check --fix src/",
-  "isort src/",
 ]
 check = [
-  "black --check --diff src/",
   "ruff check --diff src/",
-  "isort --check --diff src/",
 ]
 
 [[tool.hatch.envs.test.matrix]]
-python = ["38", "39", "310", "311"]
+python = ["311", "312"]
 
 [tool.coverage.run]
 branch = true
@@ -143,7 +147,7 @@ exclude = ".*"
 line-length = 99
 
 [tool.ruff.lint]
-extend-select = [
+select = [
   "F",
   "E",
   "W",
@@ -174,7 +178,6 @@ ignore = [
   "S113",
   "S202",
   "S602",
-  "A005",
 ]
 
 [tool.ruff.lint.flake8-quotes]
@@ -182,26 +185,16 @@ inline-quotes = "single"
 
 [tool.ruff.lint.extend-per-file-ignores]
 "*/test_*.py" = ["S101"]
-"fmriprep/utils/debug.py" = ["A002", "T100"]
 "docs/conf.py" = ["A001"]
 "docs/sphinxext/github_link.py" = ["BLE001"]
 
 [tool.ruff.format]
 quote-style = "single"
 
-[tool.isort]
-profile = "black"
-multi_line_output = 3
-src_paths = ["isort", "test"]
-known_local_folder = ["fmripost_phase"]
-
 [tool.pytest.ini_options]
 addopts = '-m "not integration"'
 markers = [
     "integration: mark test as an integration test",
-    "ds005115_deriv_only: ds005115 with full fMRIPrep and derivatives only",
-    "ds005115_deriv_and_raw: ds005115 with full fMRIPrep and raw BIDS",
-    "ds005115_resampling_and_raw: ds005115 with resampling-level fMRIPrep and raw BIDS",
 ]
 env = [
     "RUNNING_PYTEST = 1",
