@@ -459,6 +459,9 @@ def init_single_run_wf(bold_file):
         if target == 'boldref':
             connections.append(('bold_mask', 'inputnode.target_ref_file'))
         elif target == 'anat':
+            # As in fMRIPrep, keep the BOLD resolution in anat space,
+            # rather than resampling the series onto the (much finer) anatomical grid.
+            resample_wf.inputs.inputnode.resolution = 'native'
             connections += [
                 ('boldref2anat_xfm', 'inputnode.template2anat_xfm'),
                 ('anat_preproc', 'inputnode.target_ref_file'),
