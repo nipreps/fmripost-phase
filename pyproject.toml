@@ -28,7 +28,7 @@ dependencies = [
   "sdcflows @ git+https://github.com/nipreps/sdcflows.git@main",
   "smriprep @ git+https://github.com/nipreps/smriprep.git@main",
   "typer",
-  "warpkit == 0.1.1",
+  "warpkit >= 1.5.0",
 ]
 dynamic = ["version"]
 

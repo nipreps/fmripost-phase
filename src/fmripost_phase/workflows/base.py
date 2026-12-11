@@ -561,7 +561,6 @@ def init_single_run_wf(bold_file):
                 WarpkitUnwrap(
                     noise_frames=0,
                     debug=False,
-                    wrap_limit=False,
                     n_cpus=config.nipype.omp_nthreads,
                 ),
                 name=f'unwrap_phase{suffix}',

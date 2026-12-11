@@ -223,8 +223,7 @@ COPY --from=laynii /opt/laynii /opt/laynii
 COPY --from=svht /opt/svht_denoise /opt/svht_denoise
 
 # ROMEO, LayNii, and svht_denoise config
-# /opt/romeo/bin also holds ROMEO's own julia (1.7); the conda environment, which has the
-# julia that warpkit uses, must stay ahead of it in PATH (it is prepended again below).
+# /opt/romeo/bin also holds the Julia runtime that ROMEO was compiled with
 ENV PATH="/opt/romeo/bin:/opt/laynii:/opt/svht_denoise:$PATH"
 
 # AFNI config
