@@ -2,9 +2,11 @@
 
 .. _output-spaces:
 
-.. warning::
-   Output spaces are not currently supported.
-   fMRIPost-Phase currently only generates denoised data in MNI152NLin6Asym space.
+.. note::
+   By default (without ``--output-spaces``), *fMRIPost-Phase* writes its derivatives
+   only in the BOLD reference space (``func``).
+   Surface spaces (e.g., ``fsnative``, ``fsaverage``) and CIFTI outputs
+   (``--cifti-output``) are not supported.
 
 Defining standard and nonstandard spaces where data will be resampled
 =====================================================================
@@ -41,7 +43,7 @@ stereotactic coordinate system.
 The most extended standard space for fMRI analyses is generally referred to MNI.
 For instance, to instruct *fMRIPost-Phase* to use the MNI template brain distributed with
 FSL as coordinate reference the option will read as follows: ``--output-spaces MNI152NLin6Asym``.
-By default, *fMRIPost-Phase* uses ``MNI152NLin6Asym`` as spatial-standardization reference.
+Standard spaces are only used when they are listed in ``--output-spaces``.
 Valid template identifiers (``MNI152NLin6Asym``, ``MNI152NLin2009cAsym``, etc.) come from
 the `TemplateFlow repository <https://github.com/templateflow/templateflow>`__.
 

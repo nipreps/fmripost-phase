@@ -20,98 +20,115 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Utilities to handle BIDS inputs."""
+"""Utilities to handle BIDS inputs.
+
+The fMRIPrep derivatives of a run are collected by the modules shared by the fMRIPost
+pipelines (:mod:`~fmripost_phase.utils.collect`). This module finds what only
+fMRIPost-Phase needs: the raw phase data of a run, and the transform fMRIPrep's carpet
+plot segmentation is warped with.
+"""
 
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 
-from bids.layout import BIDSLayout, Config, parse_file_entities
+from bids.layout import parse_file_entities
 from bids.utils import listify
-from niworkflows.utils.spaces import SpatialReferences
 
-from fmripost_phase.data import load as load_data
-
-#: The entities that identify a BOLD run
-RUN_ENTITIES = (
-    'subject',
-    'session',
-    'task',
-    'acquisition',
-    'ceagent',
-    'reconstruction',
-    'direction',
-    'run',
-)
-
-#: Transforms that belong to the anatomical data, shared by all runs of a subject
-ANAT_TRANSFORMS = ('anat2outputspaces_xfm', 'mni2009c2anat_xfm')
+#: The template of the carpet plot segmentation, as in fMRIPrep
+CARPET_TEMPLATE = 'MNI152NLin2009cAsym'
 
 
-def drop_echo(bold_file: str | Path) -> str:
-    """Return ``bold_file`` without its ``echo`` entity.
+def collect_raw_phase(layout, bold_file: str | Path) -> str:
+    """Find the raw phase series that goes with a raw magnitude series.
 
-    fMRIPrep combines the echoes of a multi-echo run into one series, whose
-    derivatives carry no ``echo`` entity. This name stands for the combined run.
+    The phase must have every entity of the magnitude, other than ``part``, and no other:
+    the run-identifying entities and the echo.
 
-    Examples
-    --------
-    >>> drop_echo('sub-01/func/sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
-    'sub-01/func/sub-01_task-rest_part-mag_bold.nii.gz'
-    >>> drop_echo('sub-01/func/sub-01_task-rest_bold.nii.gz')
-    'sub-01/func/sub-01_task-rest_bold.nii.gz'
+    Parameters
+    ----------
+    layout : :obj:`~bids.layout.BIDSLayout`
+        Layout of the raw dataset.
+    bold_file
+        Raw magnitude series (``part-mag``).
+
+    Raises
+    ------
+    ValueError
+        If there is no phase series for ``bold_file``, or more than one.
     """
-    path = Path(bold_file)
-    return str(path.with_name(re.sub(r'_echo-[a-zA-Z0-9]+(?=_)', '', path.name)))
+    from fmripost_phase.utils.collect import run_entities
+
+    query = {
+        **run_entities(bold_file),
+        'echo': parse_file_entities(str(bold_file)).get('echo'),
+        'datatype': 'func',
+        'part': 'phase',
+        'suffix': 'bold',
+        'extension': ['.nii.gz', '.nii'],
+    }
+    found = layout.get(return_type='file', **query)
+    if not found:
+        raise ValueError(f'No phase data found for {bold_file}.')
+
+    if len(found) > 1:
+        raise ValueError(f'More than one phase series found for {bold_file}: {found}')
+
+    return found[0]
 
 
-def run_entities(bold_file: str | Path, filters: dict | None = None) -> dict:
-    """Return the entities that identify the run of ``bold_file``.
+def collect_std2anat(
+    fmriprep_dirs: Sequence[str | Path],
+    entities: dict,
+    template: str = CARPET_TEMPLATE,
+) -> str | None:
+    """Find fMRIPrep's transform from a template to the anatomical reference of a run.
 
-    Every entity of :data:`RUN_ENTITIES` is returned. Those absent from the file
-    name are ``None``, which PyBIDS queries read as "absent", so that queries for
-    the run's derivatives do not match runs that differ only by having one of them
-    (e.g., ``task-rest_acq-mb`` for ``task-rest``).
-    Other entities of the file name (e.g., ``space`` or ``desc``) are left out,
-    so they do not leak into queries for other kinds of derivatives.
+    It is searched in the run's session and at the subject level of every dataset.
 
-    ``filters`` only supply the subject, when it cannot be parsed from the path:
-    the file name identifies the run.
+    Parameters
+    ----------
+    fmriprep_dirs
+        fMRIPrep derivatives datasets.
+    entities
+        Run-identifying entities (see :func:`~fmripost_phase.utils.collect.run_entities`).
+    template
+        The template the transform comes from.
 
-    Examples
-    --------
-    >>> entities = run_entities(
-    ...     'sub-01/ses-1/func/sub-01_ses-1_task-rest_run-2_space-MNI152NLin6Asym_'
-    ...     'res-2_desc-preproc_bold.nii.gz'
-    ... )
-    >>> {key: value for key, value in entities.items() if value is not None}
-    {'subject': '01', 'session': '1', 'task': 'rest', 'run': 2}
-    >>> [key for key, value in entities.items() if value is None]
-    ['acquisition', 'ceagent', 'reconstruction', 'direction']
+    Returns
+    -------
+    The transform, or ``None`` if no dataset has it.
 
-    The file name wins over ``filters``:
-
-    >>> entities = run_entities(
-    ...     'sub-01_task-rest_acq-mb_bold.nii.gz',
-    ...     {'subject': '01', 'acquisition': 'other', 'run': 1},
-    ... )
-    >>> {key: value for key, value in entities.items() if value is not None}
-    {'subject': '01', 'task': 'rest', 'acquisition': 'mb'}
-
+    Raises
+    ------
+    ValueError
+        If the datasets have different transforms.
     """
-    parsed = parse_file_entities(str(bold_file))
-    entities = {key: parsed.get(key) for key in RUN_ENTITIES}
-    if entities['subject'] is None:
-        # PyBIDS only parses the subject after a path separator (sub-<label>/...)
-        entities['subject'] = (filters or {}).get('subject')
+    from nipost.bids import collect_derivatives, load_spec
 
-    if entities['subject'] is None:
-        raise ValueError(f'Cannot determine the subject of {bold_file}')
+    session = entities.get('session')
+    query_entities = {
+        'subject': entities['subject'],
+        'session': [session, None] if session else None,
+    }
+    found = set()
+    for fmriprep_dir in fmriprep_dirs:
+        transforms = collect_derivatives(
+            Path(fmriprep_dir),
+            spec={'transforms': load_spec('anat')['transforms']},
+            entities=query_entities,
+            params={'space': [template]},
+        )['transforms']
+        if reverse := transforms.get(template, {}).get('reverse'):
+            found.add(reverse)
 
-    return entities
+    if len(found) > 1:
+        raise ValueError(f'Conflicting {template}-to-anatomical transforms: {sorted(found)}')
+
+    return found.pop() if found else None
 
 
 def extract_entities(file_list: str | list[str]) -> dict:
@@ -151,224 +168,6 @@ def extract_entities(file_list: str | list[str]) -> dict:
         return inlist
 
     return {k: _unique(v) for k, v in entities.items()}
-
-
-def _select(key, items, allow_multiple, anat=False):
-    """Pick the result of a query, raising if a run-level query is ambiguous."""
-    if not items:
-        return None
-
-    if not allow_multiple and len(items) > 1 and anat:
-        # Anatomical derivatives may have several matches (e.g., T1w and T2w),
-        # but we just grab the first one
-        return items[0]
-
-    if not allow_multiple and len(items) > 1:
-        raise ValueError(f'Multiple files found for {key}: {items}')
-
-    return items[0] if len(items) == 1 else items
-
-
-def collect_derivatives(
-    raw_dataset: Path | BIDSLayout | None,
-    derivatives_dataset: Path | BIDSLayout | None,
-    entities: dict | None,
-    fieldmap_id: str | None,
-    spec: dict | None = None,
-    patterns: list[str] | None = None,
-    allow_multiple: bool = False,
-    spaces: SpatialReferences | None = None,
-) -> dict:
-    """Gather existing derivatives and raw phase data, and compose a cache.
-
-    Parameters
-    ----------
-    raw_dataset : Path | BIDSLayout | None
-        Path to the raw dataset or a BIDSLayout instance.
-        The raw magnitude and phase data are collected from it.
-    derivatives_dataset : Path | BIDSLayout
-        Path to the derivatives dataset or a BIDSLayout instance.
-    entities : dict
-        Dictionary of entities to use for filtering.
-        Derivatives of a multi-echo run have no ``echo`` entity, so pass the entities
-        of the run (see :func:`run_entities`) for derivatives,
-        and add the ``echo`` entity to select one echo of the raw data.
-    fieldmap_id : str | None
-        Fieldmap ID to use for filtering. If None, the run's transform to any
-        field map is collected (fMRIPrep writes at most one per run).
-    spec : dict | None
-        Specification dictionary.
-    patterns : list[str] | None
-        List of patterns to use for filtering.
-    allow_multiple : bool
-        Allow multiple files to be returned for a given query.
-    spaces : SpatialReferences | None
-        Spatial references to select for. The anatomical transforms to the standard
-        spaces among them are collected under ``anat2outputspaces_xfm``,
-        in the order of ``spaces.cached.get_spaces(nonstandard=False, dim=(3,))``.
-
-    Returns
-    -------
-    derivs_cache : dict
-        Dictionary with keys corresponding to the derivatives and values
-        corresponding to the file paths.
-    """
-    if not entities:
-        entities = {}
-
-    _spec = None
-    if spec is None or patterns is None:
-        _spec = json.loads(load_data.readable('io_spec.json').read_text())
-
-        if spec is None:
-            spec = _spec['queries']
-
-        if patterns is None:
-            patterns = _spec['default_path_patterns']
-
-        _spec.pop('queries')
-
-        # Newer PyBIDS releases define some of our custom entities (e.g., segmentation)
-        # in their built-in configs, and registering an entity twice fails while indexing.
-        builtin_entities = {
-            name
-            for config_name in ('bids', 'derivatives')
-            for name in Config.load(config_name).entities
-        }
-        _spec['entities'] = [
-            entity for entity in _spec['entities'] if entity['name'] not in builtin_entities
-        ]
-
-    config = ['bids', 'derivatives']
-    if _spec:
-        config = ['bids', 'derivatives', _spec]
-
-    # Derivatives of a multi-echo run have no echo entity
-    deriv_entities = {k: v for k, v in entities.items() if k != 'echo'}
-    # Anatomical derivatives may be at the session or subject level,
-    # but only from the run's subject
-    anat_entities = {
-        'subject': entities.get('subject'),
-        'session': [entities.get('session'), None],
-    }
-
-    # Search for derivatives data
-    derivs_cache = defaultdict(list, {})
-    if derivatives_dataset is not None:
-        layout = derivatives_dataset
-        if isinstance(layout, Path):
-            layout = BIDSLayout(
-                layout,
-                config=config,
-                validate=False,
-            )
-
-        for k, q in spec['derivatives'].items():
-            # Combine entities with query. Query values override file entities.
-            anat = k.startswith('anat')
-            query = {**(anat_entities if anat else deriv_entities), **q}
-            item = layout.get(return_type='filename', **query)
-            derivs_cache[k] = _select(k, item, allow_multiple, anat=anat)
-
-        for k, q in spec['transforms'].items():
-            if k == 'anat2outputspaces_xfm':
-                # Collected per output space below
-                continue
-
-            if k in ANAT_TRANSFORMS:
-                query = {**anat_entities, **q}
-            else:
-                query = {**deriv_entities, **q}
-
-            if k == 'boldref2fmap' and fieldmap_id is not None:
-                query['to'] = fieldmap_id
-
-            item = layout.get(return_type='filename', **query)
-            if k == 'boldref2fmap' and fieldmap_id is None:
-                # Without the field map's ID, the query also matches coregistration
-                # transforms that have no desc entity (e.g., from-boldref_to-T1w)
-                anat_targets = listify(spec['transforms']['boldref2anat']['to'])
-                item = [f for f in item if parse_file_entities(f).get('to') not in anat_targets]
-
-            derivs_cache[k] = _select(k, item, allow_multiple, anat=k in ANAT_TRANSFORMS)
-
-        # Search for transforms to the requested standard output spaces
-        if spaces is not None:
-            std_spaces = spaces.cached.get_spaces(nonstandard=False, dim=(3,))
-            anat2outputspaces_xfm = []
-            for space in std_spaces:
-                anat2space_query = {
-                    **anat_entities,
-                    **spec['transforms']['anat2outputspaces_xfm'],
-                    'to': space,
-                }
-                item = layout.get(return_type='filename', **anat2space_query)
-                anat2outputspaces_xfm.append(item[0] if item else None)
-
-            derivs_cache['outputspaces'] = std_spaces
-            derivs_cache['anat2outputspaces_xfm'] = anat2outputspaces_xfm
-
-    # Search for raw BOLD data
-    if raw_dataset is not None:
-        if isinstance(raw_dataset, Path):
-            raw_layout = BIDSLayout(raw_dataset, config=['bids'], validate=False)
-        else:
-            raw_layout = raw_dataset
-
-        for k, q in spec['raw'].items():
-            # Combine entities with query. Query values override file entities.
-            query = {**entities, **q}
-            item = raw_layout.get(return_type='filename', **query)
-            if not item:
-                derivs_cache[k] = None
-            elif not allow_multiple and len({drop_echo(f) for f in item}) > 1:
-                # The echoes of one multi-echo run are collected together
-                raise ValueError(f'Multiple files found for {k}: {item}')
-            else:
-                derivs_cache[k] = item[0] if len(item) == 1 else item
-
-    return derivs_cache
-
-
-def check_output_spaces(derivs_cache: dict) -> None:
-    """Check that a transform to each requested standard output space was found.
-
-    Parameters
-    ----------
-    derivs_cache : dict
-        Derivatives collected by :func:`collect_derivatives`,
-        merged across derivatives datasets.
-
-    Raises
-    ------
-    ValueError
-        If some requested standard space has no anatomical transform to it.
-
-    Examples
-    --------
-    >>> check_output_spaces(
-    ...     {
-    ...         'outputspaces': ['MNI152NLin6Asym', 'MNI152NLin2009cAsym'],
-    ...         'anat2outputspaces_xfm': ['xfm1.h5', 'xfm2.h5'],
-    ...     },
-    ... )
-    >>> check_output_spaces(
-    ...     {
-    ...         'outputspaces': ['MNI152NLin6Asym', 'MNI152NLin2009cAsym'],
-    ...         'anat2outputspaces_xfm': ['xfm1.h5', None],
-    ...     },
-    ... )
-    Traceback (most recent call last):
-    ...
-    ValueError: Transforms to the following requested spaces not found: MNI152NLin2009cAsym.
-    """
-    spaces = derivs_cache.get('outputspaces') or []
-    xfms = derivs_cache.get('anat2outputspaces_xfm') or [None] * len(spaces)
-    missing = [space for space, xfm in zip(spaces, xfms, strict=True) if not xfm]
-    if missing:
-        raise ValueError(
-            f'Transforms to the following requested spaces not found: {", ".join(missing)}.'
-        )
 
 
 def write_bidsignore(deriv_dir):

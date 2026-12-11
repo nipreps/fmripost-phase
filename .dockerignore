@@ -1,0 +1,17 @@
+# python cache
+__pycache__/**/*
+__pycache__
+*.pyc
+
+# python distribution
+build/**/*
+build
+dist/**/*
+dist
+fmripost_phase.egg-info/**/*
+fmripost_phase.egg-info
+.eggs/**/*
+.eggs
+
+# pixi environments
+.pixi/

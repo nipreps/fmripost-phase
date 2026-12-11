@@ -59,16 +59,6 @@ def _build_parser(**kwargs):
                 d[name] = loc
             setattr(namespace, self.dest, d)
 
-    class DisabledOption(Action):
-        """An option that is kept in the interface, but refused for now."""
-
-        def __init__(self, option_strings, dest, reason, **kwargs):
-            self.reason = reason
-            super().__init__(option_strings, dest, nargs=0, **kwargs)
-
-        def __call__(self, parser, namespace, values, option_string=None):
-            parser.error(f'{option_string} is disabled for now: {self.reason}')
-
     def _path_exists(path, parser):
         """Ensure a given path exists."""
         if path is None or not Path(path).exists():
@@ -98,6 +88,21 @@ def _build_parser(**kwargs):
 
         if value < 0:
             raise parser.error(f"Argument can't be negative. Received {value}.")
+
+        return value
+
+    def _slice_time_ref(value, parser):
+        """Parse a slice-time reference, as fMRIPrep's ``--slice-time-ref`` does."""
+        value = {'start': 0, 'middle': 0.5}.get(value, value)
+        try:
+            value = float(value)
+        except ValueError:
+            raise parser.error(
+                f"Slice time reference must be number, 'start', or 'middle'. Received {value}."
+            ) from None
+
+        if not 0 <= value <= 1:
+            raise parser.error(f'Slice time reference must be in range 0-1. Received {value}.')
 
         return value
 
@@ -175,6 +180,7 @@ def _build_parser(**kwargs):
     PositiveInt = partial(_min_one, parser=parser)
     NonNegativeInt = partial(_non_negative_int, parser=parser)
     BIDSFilter = partial(_bids_filter, parser=parser)
+    SliceTimeRef = partial(_slice_time_ref, parser=parser)
 
     # Arguments as specified by BIDS-Apps
     # required, positional arguments
@@ -207,15 +213,12 @@ def _build_parser(**kwargs):
     g_phase.add_argument(
         '--unwrap',
         dest='unwrap_phase',
-        action=DisabledOption,
+        action='store_true',
         default=False,
-        reason=(
-            'unwrapping single-echo phase data with ROMEO is not reliable enough to write '
-            'out. It will return with multi-echo support.'
-        ),
         help=(
-            'Write out unwrapped phase data. Disabled for now, until multi-echo data, '
-            'which ROMEO unwraps more reliably, are supported.'
+            'Write out unwrapped phase data. Not implemented yet: ROMEO does not unwrap '
+            'single-echo phase data reliably enough to write it out, so this option will '
+            'be available with multi-echo support.'
         ),
     )
     g_phase.add_argument(
@@ -353,9 +356,10 @@ def _build_parser(**kwargs):
         action=ToDict,
         metavar='PACKAGE=PATH',
         nargs='+',
-        required=True,
         help=(
-            'Search PATH(s) for pre-computed derivatives. '
+            "Search PATH(s) for pre-computed derivatives: fMRIPrep's outputs for the raw "
+            'dataset given as ``bids_dir``. fMRIPost-Phase processes the raw magnitude and '
+            'phase data, so they are required. '
             'These may be provided as named folders '
             '(e.g., `--derivatives fmriprep=/path/to/fmriprep`).'
         ),
@@ -439,35 +443,99 @@ def _build_parser(**kwargs):
 
     g_conf = parser.add_argument_group('Workflow configuration')
     g_conf.add_argument(
+        '--output-spaces',
+        nargs='*',
+        action=OutputReferencesAction,
+        help=(
+            'Spaces to write the phase derivatives in. Standard spaces take the form '
+            '``<SPACE>[:cohort-<label>][:res-<resolution>]``, where ``<SPACE>`` is a '
+            'TemplateFlow template; without ``res``, the template is sampled at the '
+            'resolution of the BOLD series. The nonstandard spaces ``T1w``/``anat`` (the '
+            'anatomical reference) and ``func``/``run``/``boldref`` (the BOLD reference) '
+            'are also supported. The derivatives are computed from the raw magnitude and '
+            'phase data with fMRIPrep\'s transforms (see "Options for resampling the raw '
+            'BOLD series"). By default, outputs are written in the BOLD reference space '
+            'only. '
+            'For details, see https://fmriprep.readthedocs.io/en/'
+            f'{currentv.base_version if is_release else "latest"}/spaces.html'
+        ),
+    )
+    g_conf.add_argument(
+        '--cifti-output',
+        nargs='?',
+        const='91k',
+        default=False,
+        choices=('91k', '170k'),
+        type=str,
+        help=(
+            'Write CIFTI outputs at this number of grayordinates (default: 91k). '
+            'Not implemented yet: the phase derivatives are computed from the raw data, '
+            'and fMRIPost-Phase cannot sample them on the cortical surface.'
+        ),
+    )
+    g_conf.add_argument(
+        '--error-on-warnings',
+        dest='err_on_warn',
+        action='store_true',
+        default=False,
+        help=(
+            "Raise an error, instead of a warning, when fMRIPost-Phase's checks of "
+            'its inputs or outputs fail'
+        ),
+    )
+
+    g_resample = parser.add_argument_group(
+        'Options for resampling the raw BOLD series',
+        description=(
+            'fMRIPost-Phase resamples the raw magnitude and phase data with the transforms '
+            "fMRIPrep estimated, reproducing fMRIPrep's processing as recorded in its "
+            'outputs.'
+        ),
+    )
+    g_resample.add_argument(
         '--ignore',
         required=False,
         action='store',
         nargs='+',
         default=[],
-        choices=[
-            'fieldmaps',
-            'slicetiming',
-            'fmap-jacobian',
-        ],
+        choices=['slicetiming', 'fmap-jacobian'],
         help=(
-            'Ignore selected aspects of the input dataset to disable corresponding '
-            'parts of the resampling workflow (a space delimited list)'
+            'Skip selected processing steps when resampling the raw BOLD series, '
+            "whatever fMRIPrep's records say (a space delimited list).\n"
+            ' * slicetiming: do not slice-timing correct the raw magnitude data\n'
+            ' * fmap-jacobian: do not modulate fieldmap correction by the Jacobian'
         ),
     )
-    g_conf.add_argument(
-        '--output-spaces',
-        nargs='*',
-        action=OutputReferencesAction,
-        help="""\
-Standard and non-standard spaces to resample denoised functional images to. \
-Standard spaces may be specified by the form \
-``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
-a keyword designating a spatial reference, and may be followed by optional, \
-colon-separated parameters. \
-Non-standard spaces imply specific orientations and sampling grids. \
-For further details, please check out \
-https://fmriprep.readthedocs.io/en/%s/spaces.html"""
-        % (currentv.base_version if is_release else 'latest'),
+    g_resample.add_argument(
+        '--force',
+        required=False,
+        action='store',
+        nargs='+',
+        default=[],
+        choices=['resample', 'slicetiming', 'fmap-jacobian'],
+        help=(
+            'Force selected processing choices, overriding automatic selections '
+            '(a space delimited list).\n'
+            ' * resample: no effect, as fMRIPost-Phase always generates its outputs from '
+            'the raw data\n'
+            ' * slicetiming: slice-timing correct the raw magnitude data to '
+            '--slice-time-ref\n'
+            ' * fmap-jacobian: modulate fieldmap correction by the Jacobian'
+        ),
+    )
+    g_resample.add_argument(
+        '--slice-time-ref',
+        required=False,
+        action='store',
+        default=0.5,
+        type=SliceTimeRef,
+        help=(
+            'With --force slicetiming, or when fMRIPrep left no record of its slice-timing '
+            'correction: the time of the reference slice to correct BOLD values to, as a '
+            'fraction of acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 '
+            'the end of acquisition. The alias `start` corresponds to 0, and `middle` to '
+            '0.5. The default value is 0.5.'
+        ),
     )
     g_conf.add_argument(
         '--dummy-scans',
@@ -688,6 +756,15 @@ def parse_args(args=None, namespace=None):
         config.execution.log_level = int(max(25 - 5 * opts.verbose_count, logging.DEBUG))
 
     config.from_dict(settings, init=['nipype'])
+
+    # Consistency checks
+    conflicts = set(config.workflow.force or ()) & set(config.workflow.ignore or ())
+    if conflicts:
+        names = ', '.join(f'`{name}`' for name in sorted(conflicts))
+        parser.error(
+            f'Cannot force and ignore {names} at the same time. '
+            'Remove them from either the `--force` or the `--ignore` option.'
+        )
 
     if not config.execution.notrack:
         import importlib.util

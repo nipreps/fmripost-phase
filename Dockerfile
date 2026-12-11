@@ -26,14 +26,31 @@
 ARG BASE_IMAGE=ubuntu:jammy-20240125
 
 #
-# Build wheel
+# Build pixi environment
+# The default environment includes Python and the scientific stack (conda-forge),
+# ANTs, Node.js (for svgo and bids-validator), pandoc, and fMRIPost-phase.
 #
-FROM python:slim AS src
-RUN pip install build
+FROM ghcr.io/prefix-dev/pixi:0.85.0 AS build
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends git
-COPY . /src
-RUN python -m build /src
+    apt-get install -y --no-install-recommends \
+                    ca-certificates \
+                    git && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+# Run post-link scripts during install, but use global to keep out of source tree
+RUN pixi config set --global run-post-link-scripts insecure
+
+# Install dependencies before the package itself to leverage caching
+RUN mkdir /app
+COPY pixi.lock pyproject.toml /app
+WORKDIR /app
+RUN --mount=type=cache,target=/root/.cache/rattler pixi install -e default --frozen --skip fmripost-phase
+RUN --mount=type=cache,target=/root/.npm pixi run --as-is -e default npm install -g svgo@^3.2.0 bids-validator@1.14.10
+# Note that PATH gets hard-coded. Remove it and re-apply in final image
+RUN pixi shell-hook -e default --as-is | grep -v PATH > /shell-hook.sh
+
+# Finally, install the package
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/rattler pixi install -e default --frozen
 
 #
 # Download stages
@@ -120,27 +137,6 @@ RUN uv pip install --system templateflow
 COPY scripts/fetch_templates.py fetch_templates.py
 RUN python fetch_templates.py
 
-# Micromamba
-FROM downloader AS micromamba
-
-WORKDIR /
-# Bump the date to current to force update micromamba
-RUN echo "2026.12.10"
-RUN curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj bin/micromamba
-
-ENV MAMBA_ROOT_PREFIX="/opt/conda"
-COPY env.yml /tmp/env.yml
-WORKDIR /tmp
-RUN micromamba create -y -f /tmp/env.yml && \
-    micromamba clean -y -a
-
-# UV_USE_IO_URING for apparent race-condition (https://github.com/nodejs/node/issues/48444)
-# Check if this is still necessary when updating the base image.
-ENV PATH="/opt/conda/envs/fmripost_phase/bin:$PATH" \
-    UV_USE_IO_URING=0
-RUN npm install -g svgo@^3.2.0 bids-validator@1.14.10 && \
-    rm -r ~/.npm
-
 #
 # Main stage
 #
@@ -151,7 +147,7 @@ ENV DEBIAN_FRONTEND="noninteractive" \
     LANG="en_US.UTF-8" \
     LC_ALL="en_US.UTF-8"
 
-# Some baseline tools; git, gcc and libc-dev are needed to pip install the wheel's dependencies
+# Some baseline tools
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
                     ca-certificates \
@@ -211,15 +207,13 @@ WORKDIR /home/fmripost_phase
 ENV HOME="/home/fmripost_phase" \
     LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
 
-COPY --from=micromamba /bin/micromamba /bin/micromamba
-COPY --from=micromamba /opt/conda/envs/fmripost_phase /opt/conda/envs/fmripost_phase
-
-ENV MAMBA_ROOT_PREFIX="/opt/conda"
-RUN micromamba shell init -s bash && \
-    echo "micromamba activate fmripost_phase" >> $HOME/.bashrc
-ENV PATH="/opt/conda/envs/fmripost_phase/bin:$PATH" \
-    CPATH="/opt/conda/envs/fmripost_phase/include:$CPATH" \
-    LD_LIBRARY_PATH="/opt/conda/envs/fmripost_phase/lib:$LD_LIBRARY_PATH"
+# The environment must keep its build path: conda packages hard-code their prefix
+COPY --link --from=build /app/.pixi/envs/default /app/.pixi/envs/default
+COPY --link --from=build /shell-hook.sh /shell-hook.sh
+RUN cat /shell-hook.sh >> $HOME/.bashrc
+ENV PATH="/app/.pixi/envs/default/bin:$PATH" \
+    CPATH="/app/.pixi/envs/default/include:$CPATH" \
+    LD_LIBRARY_PATH="/app/.pixi/envs/default/lib:$LD_LIBRARY_PATH"
 
 # Templates that (nearly) every run uses; see scripts/fetch_templates.py
 COPY --link --from=templates /templateflow /home/fmripost_phase/.cache/templateflow
@@ -234,10 +228,6 @@ ENV LANG="C.UTF-8" \
 ENV MKL_NUM_THREADS=1 \
     OMP_NUM_THREADS=1
 
-# Installing fMRIPost-phase
-COPY --from=src /src/dist/*.whl .
-RUN pip install --no-cache-dir $( ls *.whl )[test]
-
 RUN find $HOME -type d -exec chmod go=u {} + && \
     find $HOME -type f -exec chmod go=u {} + && \
     rm -rf $HOME/.npm $HOME/.conda $HOME/.empty
@@ -247,7 +237,7 @@ ENV IS_DOCKER_8395080871=1
 
 RUN ldconfig
 WORKDIR /tmp
-ENTRYPOINT ["/opt/conda/envs/fmripost_phase/bin/fmripost-phase"]
+ENTRYPOINT ["/app/.pixi/envs/default/bin/fmripost-phase"]
 
 ARG BUILD_DATE
 ARG VCS_REF
