@@ -56,6 +56,11 @@ jobs:
           allow-prereleases: true
       - name: Display Python version
         run: python -c "import sys; print(sys.version)"
+      # warpkit needs Julia to build; this is the version env.yml pins for the Docker image
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.9'
       - name: Install tox
         run: |
           python -m pip install --upgrade pip
