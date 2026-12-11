@@ -296,6 +296,7 @@ def collect_bold_files(subject_id: str) -> dict:
 def init_single_run_wf(bold_file):
     """Set up a single-run workflow for fMRIPost-Phase."""
     from bids.layout import parse_file_entities
+    from bids.utils import listify
     from fmriprep.utils.bids import dismiss_echo
     from fmriprep.utils.misc import estimate_bold_mem_usage
     from fmriprep.workflows.bold.apply import init_bold_volumetric_resample_wf
@@ -310,6 +311,7 @@ def init_single_run_wf(bold_file):
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
     from fmripost_phase.utils.bids import (
+        bids_uri,
         check_output_spaces,
         collect_derivatives,
         run_entities,
@@ -855,6 +857,73 @@ def init_single_run_wf(bold_file):
             (phase_boldref_wf, boldref_buffer, [('outputnode.bold_file', 'unwrapped')]),
         ])  # fmt:skip
 
+    # Sidecar metadata of the derivatives, with the files they derive from as BIDS URIs.
+    # The resampled series add the transforms used to reach each space.
+    dataset_links = getattr(config.execution, 'dataset_links', None) or {}
+
+    def _uris(*keys):
+        return [
+            bids_uri(path, dataset_links)
+            for key in keys
+            for path in listify(functional_cache.get(key) or [])
+        ]
+
+    sidecar_base = {
+        'RepetitionTime': bold_metadata['RepetitionTime'],
+        'EchoTime': bold_metadata.get('EchoTime'),
+        'TaskName': bold_metadata.get('TaskName', entities.get('task')),
+        'SliceTimingCorrected': False,
+    }
+    sidecar_base = {key: value for key, value in sidecar_base.items() if value is not None}
+    derivative_sidecars = {
+        'unwrapped': {
+            'Description': (
+                'Phase unwrapped in space with ROMEO, in radians, '
+                'from the wrapped phase and the magnitude.'
+            ),
+            'Units': 'rad',
+        },
+        'jolt': {
+            'Description': (
+                'Phase jolt: the L1 norm of the second spatial derivatives of the wrapped '
+                'phase, from LayNii LN2_PHASE_JOLT.'
+            ),
+            'Units': 'rad',
+        },
+        'jump': {
+            'Description': (
+                'Phase jump: the L1 norm of the first spatial derivatives of the wrapped '
+                'phase, from LayNii LN2_PHASE_JOLT -phase_jump.'
+            ),
+            'Units': 'rad',
+        },
+        'laplacian': {
+            'Description': (
+                'Spatial Laplacian of the wrapped phase, from circular differences, '
+                'from LayNii LN2_PHASE_LAPLACIAN.'
+            ),
+            'Units': 'rad',
+        },
+        'phaseDenoised': {
+            'Description': 'Magnitude data denoised by regression of the phase data.',
+            'Units': 'arbitrary',
+        },
+        'phaseNoise': {
+            'Description': 'Phase-derived noise fitted to the magnitude data.',
+            'Units': 'arbitrary',
+        },
+    }
+    raw_sources = ['bold_phase_raw']
+    if config.workflow.unwrap_phase or config.workflow.regression_method:
+        raw_sources.append('bold_magnitude_raw')
+
+    def _sidecar(derivative, *transform_keys):
+        return {
+            **derivative_sidecars[derivative],
+            **sidecar_base,
+            'Sources': _uris(*raw_sources, 'bold_hmc', *transform_keys),
+        }
+
     for boldref_derivative in boldref_derivatives:
         # Carpet plot
         deriv_carpetplot_wf = init_carpetplot_wf(
@@ -883,6 +952,7 @@ def init_single_run_wf(bold_file):
                 DerivativesDataSink(
                     desc=boldref_derivative,
                     compress=True,
+                    meta_dict=_sidecar(boldref_derivative),
                     **derivative_metadata[boldref_derivative],
                 ),
                 name=f'ds_{boldref_derivative}_boldref',
@@ -909,6 +979,7 @@ def init_single_run_wf(bold_file):
                     desc=native_derivative,
                     space='T1w',
                     compress=True,
+                    meta_dict=_sidecar(native_derivative, 'boldref2anat'),
                     **derivative_metadata[native_derivative],
                 ),
                 name=f'ds_{native_derivative}_anat',
@@ -933,6 +1004,7 @@ def init_single_run_wf(bold_file):
                     desc=boldref_derivative,
                     space='T1w',
                     compress=True,
+                    meta_dict=_sidecar(boldref_derivative, 'boldref2anat'),
                     **derivative_metadata[boldref_derivative],
                 ),
                 name=f'ds_{boldref_derivative}_anat',
@@ -971,6 +1043,18 @@ def init_single_run_wf(bold_file):
                 (buffer, deriv_std_wf, [(derivative, 'inputnode.bold_file')]),
             ])  # fmt:skip
 
+            # The transform to each standard space is only known per iteration
+            std_sidecar = pe.Node(
+                niu.Function(
+                    function=_add_sources,
+                    input_names=['meta', 'sources', 'dataset_links'],
+                    output_names=['meta'],
+                ),
+                name=f'{derivative}_std_sidecar',
+                run_without_submitting=True,
+            )
+            std_sidecar.inputs.meta = _sidecar(derivative, 'boldref2anat')
+            std_sidecar.inputs.dataset_links = {k: str(v) for k, v in dataset_links.items()}
             ds_deriv_std = pe.Node(
                 DerivativesDataSink(
                     desc=derivative,
@@ -980,6 +1064,8 @@ def init_single_run_wf(bold_file):
                 name=f'ds_{derivative}_std',
             )
             workflow.connect([
+                (template_iterator_wf, std_sidecar, [('outputnode.anat2std_xfm', 'sources')]),
+                (std_sidecar, ds_deriv_std, [('meta', 'meta_dict')]),
                 (template_iterator_wf, ds_deriv_std, [
                     ('outputnode.space', 'space'),
                     ('outputnode.resolution', 'res'),
@@ -1005,6 +1091,19 @@ def init_single_run_wf(bold_file):
 
 def _prefix(subid):
     return subid if subid.startswith('sub-') else f'sub-{subid}'
+
+
+def _add_sources(meta, sources, dataset_links):
+    """Append files, as BIDS URIs, to the ``Sources`` of a sidecar dictionary."""
+    from bids.utils import listify
+
+    from fmripost_phase.utils.bids import bids_uri
+
+    meta = dict(meta)
+    meta['Sources'] = list(meta.get('Sources', [])) + [
+        bids_uri(source, dataset_links) for source in listify(sources)
+    ]
+    return meta
 
 
 def get_nss(confounds_file):

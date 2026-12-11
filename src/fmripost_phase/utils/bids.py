@@ -389,6 +389,30 @@ def write_bidsignore(deriv_dir):
     ignore_file.write_text('\n'.join(bids_ignore) + '\n')
 
 
+def bids_uri(path, dataset_links):
+    """Express a file path as a BIDS URI relative to one of the dataset links.
+
+    The most specific (longest) dataset root that contains the file is used.
+    Files outside every linked dataset are returned as plain paths.
+
+    >>> bids_uri('/data/raw/sub-01/func/sub-01_bold.nii.gz', {'input': '/data/raw'})
+    'bids:input:sub-01/func/sub-01_bold.nii.gz'
+    >>> bids_uri('/elsewhere/file.txt', {'input': '/data/raw'})
+    '/elsewhere/file.txt'
+    """
+    path = Path(path).absolute()
+    roots = sorted(
+        ((name, Path(root).absolute()) for name, root in (dataset_links or {}).items()),
+        key=lambda item: len(str(item[1])),
+        reverse=True,
+    )
+    for name, root in roots:
+        if path.is_relative_to(root):
+            return f'bids:{name}:{path.relative_to(root).as_posix()}'
+
+    return str(path)
+
+
 def write_derivative_description(input_dir, output_dir, dataset_links=None):
     """Write dataset_description.json file for derivatives.
 
