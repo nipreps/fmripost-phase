@@ -686,12 +686,16 @@ def init_single_run_wf(bold_file):
             ]),
         ])  # fmt:skip
 
-    # Calculate phase jolt, jump, and/or laplacian files
+    # Calculate phase jolt, jump, and/or laplacian files.
+    # LayNii holds several copies of the series: on a 363-volume run,
+    # LN2_PHASE_JOLT -phase_jump peaked at 4.7 times the 'filesize' estimate.
+    laynii_mem_gb = mem_gb['filesize'] * 5
     if config.workflow.jolt:
         # Calculate phase jolt
         calc_jolt = pe.Node(
             LayNiiPhaseJolt(phase_jump=False),
             name='calc_jolt',
+            mem_gb=laynii_mem_gb,
         )
         workflow.connect([(denoise_buffer, calc_jolt, [('phase', 'in_file')])])
 
@@ -700,6 +704,7 @@ def init_single_run_wf(bold_file):
         calc_jump = pe.Node(
             LayNiiPhaseJolt(phase_jump=True),
             name='calc_jump',
+            mem_gb=laynii_mem_gb,
         )
         workflow.connect([(denoise_buffer, calc_jump, [('phase', 'in_file')])])
 
@@ -708,6 +713,7 @@ def init_single_run_wf(bold_file):
         calc_laplacian = pe.Node(
             LayNiiPhaseLaplacian(),
             name='calc_laplacian',
+            mem_gb=laynii_mem_gb,
         )
         workflow.connect([(denoise_buffer, calc_laplacian, [('phase', 'in_file')])])
 

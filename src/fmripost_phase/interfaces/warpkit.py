@@ -233,6 +233,18 @@ class _ROMEOUnwrapInputSpec(CommandLineInputSpec):
         argstr='--no-rescale',
         desc='Deactivate rescaling of input phase to radians',
     )
+    no_mmap = traits.Bool(
+        True,
+        argstr='--no-mmap',
+        usedefault=True,
+        desc='Deactivate memory mapping, which ROMEO cannot do for gzipped NIfTI files',
+    )
+    out_file = traits.Str(
+        'unwrapped.nii',
+        argstr='--output %s',
+        usedefault=True,
+        desc='Name of the unwrapped phase file, in the working directory',
+    )
 
 
 class _ROMEOUnwrapOutputSpec(TraitedSpec):
@@ -258,5 +270,5 @@ class ROMEOUnwrap(CommandLine):
     def _list_outputs(self):
         outputs = self._outputs().get()
         out_dir = os.getcwd()
-        outputs['unwrapped'] = os.path.join(out_dir, 'unwrapped.nii')
+        outputs['unwrapped'] = os.path.join(out_dir, self.inputs.out_file)
         return outputs
