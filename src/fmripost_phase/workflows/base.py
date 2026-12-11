@@ -882,6 +882,7 @@ def init_single_run_wf(bold_file):
             ds_deriv_boldref = pe.Node(
                 DerivativesDataSink(
                     desc=boldref_derivative,
+                    compress=True,
                     **derivative_metadata[boldref_derivative],
                 ),
                 name=f'ds_{boldref_derivative}_boldref',
@@ -907,6 +908,7 @@ def init_single_run_wf(bold_file):
                 DerivativesDataSink(
                     desc=native_derivative,
                     space='T1w',
+                    compress=True,
                     **derivative_metadata[native_derivative],
                 ),
                 name=f'ds_{native_derivative}_anat',
@@ -930,6 +932,7 @@ def init_single_run_wf(bold_file):
                 DerivativesDataSink(
                     desc=boldref_derivative,
                     space='T1w',
+                    compress=True,
                     **derivative_metadata[boldref_derivative],
                 ),
                 name=f'ds_{boldref_derivative}_anat',
@@ -971,6 +974,7 @@ def init_single_run_wf(bold_file):
             ds_deriv_std = pe.Node(
                 DerivativesDataSink(
                     desc=derivative,
+                    compress=True,
                     **derivative_metadata[derivative],
                 ),
                 name=f'ds_{derivative}_std',

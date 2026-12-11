@@ -8,31 +8,31 @@ sections:
 - name: Functional
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
-  - bids: {datatype: figures, desc: summary, suffix: bold}
-  - bids: {datatype: figures, desc: validation, suffix: bold}
-  - bids: {datatype: figures, desc: phase, suffix: bold}
-  - bids: {datatype: figures, desc: metrics, suffix: bold}
-  - bids: {datatype: figures, desc: coreg, suffix: bold}
-    caption: This panel shows the alignment of the reference EPI (BOLD) image to the
-      anatomical (T1-weighted) image.
-      The reference EPI has been contrast enhanced and susceptibility-distortion
-      corrected (if applicable) for improved anatomical fidelity.
-      The anatomical image has been resampled into EPI space, as well as the
-      anatomical white matter mask, which appears as a red contour.
-    static: false
-    subtitle: Alignment of functional and anatomical MRI data (coregistration)
-  - bids: {datatype: figures, desc: preprocCarpetplot, suffix: bold}
-    title: Preprocessed BOLD
-  - bids: {datatype: figures, desc: nonaggrCarpetplot, suffix: bold}
-    title: Non-Aggressively Denoised BOLD
-  - bids: {datatype: figures, desc: aggrCarpetplot, suffix: bold}
-    title: Aggressively Denoised BOLD
-  - bids: {datatype: figures, desc: orthaggrCarpetplot, suffix: bold}
-    title: Othogonalized Aggressively Denoised BOLD
+  - bids: {datatype: figures, desc: rois, suffix: bold}
+    caption: Brain mask (red contour) and the voxels with the highest temporal variance
+      in the phase data (blue), from which the HighCor (hCompCor) components are drawn.
+    subtitle: Brain mask and HighCor regions of interest
+  - bids: {datatype: figures, desc: compcorvar, suffix: bold}
+    caption: The cumulative variance explained by the first k HighCor components,
+      for each k. The number of components needed to explain 50, 70 and 90 percent
+      of the variance is marked.
+    subtitle: Variance explained by HighCor components
+  - bids: {datatype: figures, desc: unwrappedCarpetplot, suffix: bold}
+    subtitle: Unwrapped phase
+  - bids: {datatype: figures, desc: joltCarpetplot, suffix: bold}
+    subtitle: Phase jolt
+  - bids: {datatype: figures, desc: jumpCarpetplot, suffix: bold}
+    subtitle: Phase jump
+  - bids: {datatype: figures, desc: laplacianCarpetplot, suffix: bold}
+    subtitle: Phase Laplacian
+  - bids: {datatype: figures, desc: phaseDenoisedCarpetplot, suffix: bold}
+    subtitle: Phase-denoised magnitude
+  - bids: {datatype: figures, desc: phaseNoiseCarpetplot, suffix: bold}
+    subtitle: Phase-derived noise
 - name: About
   nested: true
   reportlets:
-  - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: bold}
   - custom: boilerplate
     path: '{out_dir}/logs'
     bibfile: ['fmripost_phase', 'data/boilerplate.bib']

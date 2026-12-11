@@ -139,7 +139,7 @@ def init_bold_confs_wf(
         mem_gb=mem_gb,
     )
     ds_report_bold_rois = pe.Node(
-        DerivativesDataSink(desc='rois', dismiss_entities=dismiss_echo()),
+        DerivativesDataSink(desc='rois', datatype='figures', dismiss_entities=dismiss_echo()),
         name='ds_report_bold_rois',
         run_without_submitting=True,
         mem_gb=DEFAULT_MEMORY_MIN_GB,
@@ -154,7 +154,11 @@ def init_bold_confs_wf(
         name='compcor_plot',
     )
     ds_report_compcor = pe.Node(
-        DerivativesDataSink(desc='compcorvar', dismiss_entities=dismiss_echo()),
+        DerivativesDataSink(
+            desc='compcorvar',
+            datatype='figures',
+            dismiss_entities=dismiss_echo(),
+        ),
         name='ds_report_compcor',
         run_without_submitting=True,
         mem_gb=DEFAULT_MEMORY_MIN_GB,
