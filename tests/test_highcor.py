@@ -80,3 +80,41 @@ def test_highcor_selects_correlated_voxels(tmp_path):
 
     metadata = pd.read_table(out.metadata_file)
     assert metadata['retained'].astype(bool).sum() == components.shape[1]
+
+
+def _run_highcor(tmp_path, **kwargs):
+    """Run HighCor on the coupled-voxel data of the test above, written to tmp_path."""
+    return HighCor(
+        realigned_file=str(tmp_path / 'mag.nii.gz'),
+        phase_file=str(tmp_path / 'phase.nii.gz'),
+        mask_files=[str(tmp_path / 'mask.nii.gz')],
+        repetition_time=2.0,
+        pre_filter='cosine',
+        save_pre_filter=True,
+        save_metadata=True,
+        components_file='highcor.tsv',
+        header_prefix='h_comp_cor_',
+        **kwargs,
+    ).run(cwd=tmp_path)
+
+
+def test_highcor_component_cap(tmp_path):
+    """With a variance threshold, at most max_components are kept; 'all' keeps all."""
+    test_highcor_selects_correlated_voxels(tmp_path)
+
+    # The 20 selected voxels need many components for 99% of the variance
+    uncapped = _run_highcor(tmp_path, variance_threshold=0.99, max_components=0).outputs
+    n_uncapped = pd.read_table(uncapped.components_file).shape[1]
+    assert n_uncapped > 3
+
+    capped = _run_highcor(tmp_path, variance_threshold=0.99, max_components=3).outputs
+    components = pd.read_table(capped.components_file)
+    assert list(components.columns) == ['h_comp_cor_00', 'h_comp_cor_01', 'h_comp_cor_02']
+    metadata = pd.read_table(capped.metadata_file)
+    assert metadata['retained'].tolist() == [True] * 3 + [False] * (len(metadata) - 3)
+    assert metadata['component'].tolist()[:4] == [*components.columns, 'dropped0']
+    assert metadata['component'].is_unique
+
+    # num_components ('all', as with --return-all-components) is not capped
+    every = _run_highcor(tmp_path, num_components='all', max_components=3).outputs
+    assert pd.read_table(every.components_file).shape[1] == 20

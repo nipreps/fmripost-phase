@@ -72,7 +72,7 @@ def init_bold_confs_wf(
     from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.confounds import GatherConfounds
-    from fmripost_phase.interfaces.highcor import VARIANCE, HighCor
+    from fmripost_phase.interfaces.highcor import MAX_COMPONENTS, VARIANCE, HighCor
     from fmripost_phase.interfaces.plotting import HighCorROIPlot, HighCorVariancePlot
     from fmripost_phase.utils.utils import clean_datasinks
 
@@ -87,13 +87,21 @@ between the magnitude and phase time series was calculated in every voxel of the
 mask.
 The 2% of the voxels with the highest absolute correlation were selected, and principal
 components of their (high-pass filtered and variance-normalized) magnitude time series
-were extracted [as in *CompCor*, @compcor], retaining the components that explained
-up to 80% of the variance.
+were extracted [as in *CompCor*, @compcor].
+{retained}
 Unlike in the original method, voxels correlated with the task design were not
 excluded.
 The mean phase within the selected voxels was also extracted.
-
 """
+    if regressors_all_comps:
+        retained = 'All of the components were retained.'
+    else:
+        retained = (
+            'The components needed to explain 80% of the variance were retained, as in the '
+            f'original method, up to a maximum of {MAX_COMPONENTS} components.'
+        )
+
+    workflow.__desc__ = workflow.__desc__.format(retained=retained) + '\n'
     if respiration:
         workflow.__desc__ += """\
 The respiratory waveform was estimated from the unrealigned phase data, slice by slice,
@@ -151,7 +159,8 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
         mem_gb=mem_gb * 2,
     )
 
-    # Set number of components (80% of the variance, as in Curtis & Menon, 2014)
+    # Set number of components: 80% of the variance, as in Curtis & Menon (2014),
+    # up to MAX_COMPONENTS (the interface's default cap), or all of them
     if regressors_all_comps:
         highcor.inputs.num_components = 'all'
     else:

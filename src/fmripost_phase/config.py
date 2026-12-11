@@ -608,7 +608,7 @@ class workflow(_Config):
     dummy_scans = None
     """Set a number of initial scans to be considered nonsteady states."""
     regressors_all_comps = None
-    """Include all components estimated in CompCor decomposition in the confounds file."""
+    """Include all components estimated in the HighCor decomposition in the confounds file."""
 
 
 class loggers:

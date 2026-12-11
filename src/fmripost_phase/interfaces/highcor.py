@@ -53,6 +53,10 @@ from nipype.interfaces.base import File, OutputMultiPath, isdefined, traits
 
 PERCENTILE = 0.02  # fraction of the brain voxels selected (Curtis & Menon, 2014)
 VARIANCE = 0.8  # variance explained by the retained components (Curtis & Menon, 2014)
+# Most components retained. Curtis & Menon (2014) needed 3 to 15 components (mean 13.5)
+# to reach 80% of the variance at 7 T, but on thermal-noise-dominated data (e.g.,
+# multiband at 3 T) 80% can take ~100 components, costing as many degrees of freedom.
+MAX_COMPONENTS = 15
 
 
 class _HighCorInputSpec(CompCorInputSpec):
@@ -72,6 +76,14 @@ class _HighCorInputSpec(CompCorInputSpec):
         exclusive_high=True,
         usedefault=True,
         desc='Fraction of the mask voxels with the highest |correlation| to select',
+    )
+    max_components = traits.Int(
+        MAX_COMPONENTS,
+        usedefault=True,
+        desc=(
+            'Most components retained when variance_threshold is used '
+            '(0 for no limit); ignored with num_components'
+        ),
     )
 
 
@@ -101,6 +113,46 @@ class HighCor(CompCor):
         self._header = 'HighCor'
         self._mask_files = []
         self._correlation_file = None
+
+    def _run_interface(self, runtime):
+        runtime = super()._run_interface(runtime)
+        if isdefined(self.inputs.variance_threshold) and self.inputs.max_components > 0:
+            self._cap_components(self.inputs.max_components)
+
+        return runtime
+
+    def _cap_components(self, max_components):
+        """Keep at most ``max_components`` of the components retained by variance."""
+        import pandas as pd
+
+        components = pd.read_table(self._results['components_file'])
+        if components.shape[1] <= max_components:
+            return
+
+        components.iloc[:, :max_components].to_csv(
+            self._results['components_file'],
+            sep='\t',
+            index=False,
+            float_format='%.10f',
+        )
+        metadata_file = self._results.get('metadata_file')
+        if not metadata_file:
+            return
+
+        metadata = pd.read_table(metadata_file)
+        retained = metadata['retained'].astype(str) == 'True'
+        retained &= retained.cumsum() <= max_components
+        metadata['retained'] = retained
+        # Rename as CompCor does: retained components, then the dropped ones in order
+        names = list(components.columns[:max_components])
+        n_dropped = 0
+        for i, keep in enumerate(retained):
+            if not keep:
+                names.insert(i, f'dropped{n_dropped}')
+                n_dropped += 1
+
+        metadata['component'] = names
+        metadata.to_csv(metadata_file, sep='\t', index=False, float_format='%.10f')
 
     def _process_masks(self, mask_images, timeseries=None):
         import os

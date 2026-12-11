@@ -280,9 +280,9 @@ def _build_parser(**kwargs):
         action='store_true',
         default=False,
         help=(
-            'Include all components estimated in CompCor decomposition in the confounds '
-            'file instead of only the components sufficient to explain 50 percent of '
-            'BOLD variance in each CompCor mask'
+            'Include all components estimated in the HighCor decomposition in the confounds '
+            'file, instead of only the components needed to explain 80 percent of the '
+            'variance (up to a maximum of 15 components)'
         ),
     )
 
