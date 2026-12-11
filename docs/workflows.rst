@@ -29,7 +29,6 @@ Input Data
 
 fMRIPost-Phase expects both a raw BIDS dataset and fMRIPrep derivatives as input.
 The raw BIDS dataset should contain both magnitude and phase information for BOLD runs.
-Optionally, the raw data may also include noise scans (``_noRF``) for the magnitude and phase data.
 
 The fMRIPrep derivatives should include images and transforms needed to process the raw data,
 including::
@@ -46,7 +45,20 @@ including::
 Thermal Noise Removal
 *********************
 
-fMRIPost-Phase supports the removal of thermal noise from the magnitude and phase data via dwidenoise.
+With ``--thermal-denoise-method svht``, fMRIPost-Phase removes thermal noise from the
+magnitude and phase data with `svht_denoise <https://github.com/PennLINC/svht_denoise>`_,
+before any other processing.
+svht_denoise denoises overlapping local patches by singular value decomposition,
+shrinking the singular values with the optimal rule of Gavish and Donoho (2017),
+against a noise level it estimates itself, so no noise scans are needed.
+
+svht_denoise has its own mode for complex data (``-phase``), but it rotates the data onto
+the real axis, removing the phase changes over time that fMRIPost-Phase analyzes,
+and returns only the real part.
+Instead, the magnitude and phase are converted to real and imaginary parts,
+each part is denoised separately (without a variance-stabilizing transform,
+as their noise is zero-mean Gaussian), and the result is converted back to magnitude and phase.
+The report shows the estimated noise level and the number of components retained in each voxel.
 
 
 ***********************

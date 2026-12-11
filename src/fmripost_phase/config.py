@@ -592,7 +592,7 @@ class workflow(_Config):
     respiration = None
     """Estimate the respiratory waveform from the phase data (multiband data only)."""
     thermal_denoise_method = None
-    """Apply NORDIC or MP-PCA denoising to the BOLD data to remove thermal noise."""
+    """Remove thermal noise from the magnitude and phase data (``svht``)."""
     regression_method = None
     """Phase regression method to apply, if any."""
     noise_filter = None

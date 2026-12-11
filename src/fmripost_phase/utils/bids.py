@@ -185,7 +185,7 @@ def collect_derivatives(
     ----------
     raw_dataset : Path | BIDSLayout | None
         Path to the raw dataset or a BIDSLayout instance.
-        The raw magnitude and phase data (and their noRF scans) are collected from it.
+        The raw magnitude and phase data are collected from it.
     derivatives_dataset : Path | BIDSLayout
         Path to the derivatives dataset or a BIDSLayout instance.
     entities : dict

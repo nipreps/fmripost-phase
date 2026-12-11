@@ -67,6 +67,16 @@ def test_respiration_is_opt_in(tmp_path):
     assert _parse(tmp_path, '--respiration').respiration is True
 
 
+def test_thermal_denoise_method(tmp_path):
+    """svht is the only thermal denoising method."""
+    assert _parse(tmp_path).thermal_denoise_method is None
+    opts = _parse(tmp_path, '--thermal-denoise-method', 'svht')
+    assert opts.thermal_denoise_method == 'svht'
+    for removed in ('nordic', 'mppca'):
+        with pytest.raises(SystemExit):
+            _parse(tmp_path, '--thermal-denoise-method', removed)
+
+
 @pytest.mark.parametrize(('value', 'expected'), [('0', 0), ('4', 4)])
 def test_dummy_scans(tmp_path, value, expected):
     assert _parse(tmp_path, '--dummy-scans', value).dummy_scans == expected

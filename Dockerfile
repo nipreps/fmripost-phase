@@ -100,6 +100,26 @@ RUN curl -fsSL --retry 5 -o /tmp/laynii.zip \
     && chmod +x /opt/laynii/LN2_PHASE_JOLT /opt/laynii/LN2_PHASE_LAPLACIAN \
     && rm -rf /tmp/laynii /tmp/laynii.zip
 
+# svht_denoise (thermal denoising), built from source with the system zlib
+FROM ${BASE_IMAGE} AS svht
+# 0.1.20261001
+ARG SVHT_COMMIT=f04dbceabf50eea7eaeff736c399b44976f88b1d
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+                    ca-certificates \
+                    gcc \
+                    git \
+                    libc-dev \
+                    make \
+                    zlib1g-dev && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+RUN git clone https://github.com/PennLINC/svht_denoise.git /src/svht_denoise \
+    && git -C /src/svht_denoise checkout "${SVHT_COMMIT}" \
+    && make -C /src/svht_denoise/src ZLIBNG=0 \
+    && mkdir -p /opt/svht_denoise \
+    && cp /src/svht_denoise/src/svht_denoise /src/svht_denoise/LICENSE /opt/svht_denoise/ \
+    && /opt/svht_denoise/svht_denoise -version
+
 #
 # Pre-fetch templates
 #
@@ -200,11 +220,12 @@ COPY --from=afni /opt/afni-latest /opt/afni-latest
 COPY --from=workbench /opt/workbench /opt/workbench
 COPY --from=romeo /opt/romeo /opt/romeo
 COPY --from=laynii /opt/laynii /opt/laynii
+COPY --from=svht /opt/svht_denoise /opt/svht_denoise
 
-# ROMEO and LayNii config
+# ROMEO, LayNii, and svht_denoise config
 # /opt/romeo/bin also holds ROMEO's own julia (1.7); the conda environment, which has the
 # julia that warpkit uses, must stay ahead of it in PATH (it is prepended again below).
-ENV PATH="/opt/romeo/bin:/opt/laynii:$PATH"
+ENV PATH="/opt/romeo/bin:/opt/laynii:/opt/svht_denoise:$PATH"
 
 # AFNI config
 ENV PATH="/opt/afni-latest:$PATH" \

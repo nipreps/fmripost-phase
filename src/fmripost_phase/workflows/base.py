@@ -317,7 +317,7 @@ def init_single_run_wf(bold_file):
         run_entities,
     )
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
-    from fmripost_phase.workflows.denoising import init_dwidenoise_wf, init_nordic_wf
+    from fmripost_phase.workflows.denoising import init_svht_wf
     from fmripost_phase.workflows.regression import init_phase_regression_wf
 
     spaces = config.workflow.spaces
@@ -398,8 +398,6 @@ def init_single_run_wf(bold_file):
                 # raw data
                 'magnitude_raw',
                 'phase_raw',
-                'magnitude_norf',
-                'phase_norf',
                 # confounds
                 'confounds',
                 # transforms to boldref
@@ -422,8 +420,6 @@ def init_single_run_wf(bold_file):
     )
     inputnode.inputs.magnitude_raw = functional_cache['bold_magnitude_raw']
     inputnode.inputs.phase_raw = functional_cache['bold_phase_raw']
-    inputnode.inputs.magnitude_norf = functional_cache['bold_magnitude_norf']
-    inputnode.inputs.phase_norf = functional_cache['bold_phase_norf']
     inputnode.inputs.confounds = functional_cache['bold_confounds']
     inputnode.inputs.hmc = functional_cache['bold_hmc']
     inputnode.inputs.boldref2fmap = functional_cache['boldref2fmap']
@@ -485,95 +481,26 @@ def init_single_run_wf(bold_file):
     )
     workflow.connect([(inputnode, validate_bold, [('magnitude_raw', 'in_file')])])
 
-    phase_buffer = pe.Node(
-        niu.IdentityInterface(fields=['phase', 'phase_norf']),
-        name='phase_buffer',
+    # Rescale phase data to radians (-pi to pi)
+    phase_to_radians = pe.Node(
+        Scale2Radians(scale='pi'),
+        name='phase_to_radians',
     )
-    has_norf = bool(
-        ('norf' not in config.workflow.ignore)
-        and functional_cache['bold_phase_norf']
-        and functional_cache['bold_magnitude_norf']
-        and config.workflow.thermal_denoise_method
-    )
-    if has_norf:
-        from fmripost_phase.interfaces.complex import ConcatenateNoise, SplitNoise
-
-        # Concatenate phase and noRF data before rescaling
-        concatenate_phase = pe.Node(
-            ConcatenateNoise(),
-            name='concatenate_phase',
-        )
-        workflow.connect([
-            (inputnode, concatenate_phase, [
-                ('phase_raw', 'in_file'),
-                ('phase_norf', 'noise_file'),
-            ]),
-        ])  # fmt:skip
-
-        # Rescale phase data to radians (-pi to pi)
-        # XXX: Why is this needed?
-        phase_to_radians = pe.Node(
-            Scale2Radians(scale='pi'),
-            name='phase_to_radians',
-        )
-        workflow.connect([(concatenate_phase, phase_to_radians, [('out', 'in_file')])])
-
-        # Split rescaled phase data
-        split_phase = pe.Node(
-            SplitNoise(),
-            name='split_phase',
-        )
-        workflow.connect([
-            (concatenate_phase, split_phase, [('n_noise_volumes', 'n_noise_volumes')]),
-            (phase_to_radians, split_phase, [('out_file', 'in_file')]),
-            (split_phase, phase_buffer, [
-                ('out_file', 'phase'),
-                ('noise_file', 'phase_norf'),
-            ]),
-        ])  # fmt:skip
-    else:
-        # Rescale phase data to radians (-pi to pi)
-        phase_to_radians = pe.Node(
-            Scale2Radians(scale='pi'),
-            name='phase_to_radians',
-        )
-        workflow.connect([
-            (inputnode, phase_to_radians, [('phase_raw', 'in_file')]),
-            (phase_to_radians, phase_buffer, [('out_file', 'phase')]),
-        ])  # fmt:skip
+    workflow.connect([(inputnode, phase_to_radians, [('phase_raw', 'in_file')])])
 
     denoise_buffer = pe.Node(
         niu.IdentityInterface(fields=['magnitude', 'phase']),
         name='denoise_buffer',
     )
-    if config.workflow.thermal_denoise_method:
-        # Run LLR denoising on the magnitude and phase data
-        if config.workflow.thermal_denoise_method == 'nordic':
-            denoise_wf = init_nordic_wf(
-                mem_gb=mem_gb['largemem'],
-                name='denoise_wf',
-            )
-            if has_norf:
-                # Only use noRF data for NORDIC
-                validate_norf = pe.Node(
-                    ValidateImage(),
-                    name='validate_norf',
-                )
-                workflow.connect([
-                    (inputnode, validate_norf, [('magnitude_norf', 'in_file')]),
-                    (validate_norf, denoise_wf, [('out_file', 'inputnode.magnitude_norf')]),
-                    (phase_buffer, denoise_wf, [('phase_norf', 'inputnode.phase_norf')]),
-                ])  # fmt:skip
-
-        elif config.workflow.thermal_denoise_method == 'mppca':
-            denoise_wf = init_dwidenoise_wf(
-                mem_gb=mem_gb['largemem'],
-                name='denoise_wf',
-            )
-
+    if config.workflow.thermal_denoise_method == 'svht':
+        # Remove thermal noise from the real and imaginary parts with svht_denoise
+        denoise_wf = init_svht_wf(
+            mem_gb=mem_gb['largemem'],
+            name='denoise_wf',
+        )
         workflow.connect([
             (validate_bold, denoise_wf, [('out_file', 'inputnode.magnitude')]),
-            (phase_buffer, denoise_wf, [('phase', 'inputnode.phase')]),
+            (phase_to_radians, denoise_wf, [('out_file', 'inputnode.phase')]),
             (denoise_wf, denoise_buffer, [
                 ('outputnode.magnitude', 'magnitude'),
                 ('outputnode.phase', 'phase'),
@@ -582,7 +509,7 @@ def init_single_run_wf(bold_file):
     else:
         workflow.connect([
             (validate_bold, denoise_buffer, [('out_file', 'magnitude')]),
-            (phase_buffer, denoise_buffer, [('phase', 'phase')]),
+            (phase_to_radians, denoise_buffer, [('out_file', 'phase')]),
         ])  # fmt:skip
 
     # Apply slice timing correction, if requested
@@ -1151,7 +1078,6 @@ def init_single_run_wf(bold_file):
 
     workflow.__desc__ = _run_description(
         denoise_method=config.workflow.thermal_denoise_method,
-        has_norf=has_norf,
         slice_timing=run_stc,
         multiecho=multiecho,
         # The phase is always unwrapped, as the confounds are computed from it;
@@ -1195,11 +1121,13 @@ def _oxford_join(items):
     return f'{", ".join(items[:-1])}, and {items[-1]}'
 
 
-def _run_description(denoise_method, has_norf, slice_timing, multiecho, unwrap, laynii, spaces):
+def _run_description(denoise_method, slice_timing, multiecho, unwrap, laynii, spaces):
     """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
-    >>> text = _run_description(None, False, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
-    >>> 'ROMEO' in text and 'LayNii' in text and 'NORDIC' not in text
+    >>> text = _run_description(None, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
+    >>> 'ROMEO' in text and 'LayNii' in text and 'svht_denoise' not in text
+    True
+    >>> 'svht_denoise' in _run_description('svht', False, False, True, [], [])
     True
     >>> len(text.strip().split('\\n\\n'))
     5
@@ -1208,18 +1136,17 @@ def _run_description(denoise_method, has_norf, slice_timing, multiecho, unwrap, 
 
     # Preparation of the phase (and magnitude) data
     prep = 'The raw phase data were rescaled to radians.'
-    if denoise_method == 'nordic':
-        noise = ''
-        if has_norf:
-            noise = ', with the noise level estimated from the no-RF (noise) volumes'
-
-        prep += f"""
-The complex-valued magnitude and phase data were then denoised with NORDIC
-[@moeller2021noise; @vizioli2021lowering]{noise}."""
-    elif denoise_method == 'mppca':
+    if denoise_method == 'svht':
         prep += """
-The complex-valued magnitude and phase data were then denoised with MP-PCA
-[*dwidenoise*, @tournier2019mrtrix3; @cordero2019complex]."""
+Thermal noise was removed with *svht_denoise* [@svht_denoise].
+The magnitude and phase data were converted to real and imaginary parts, whose noise is
+zero-mean Gaussian, and each part was denoised separately, without a
+variance-stabilizing transform.
+*svht_denoise* decomposes overlapping spherical patches of the series by singular value
+decomposition, shrinks the singular values with the optimal rule of @gavish2017,
+against a noise level estimated with the median estimator of @gavish2014, and averages
+the overlapping patch estimates [@manjon2013].
+The denoised real and imaginary parts were converted back to magnitude and phase."""
 
     if slice_timing:
         prep += """

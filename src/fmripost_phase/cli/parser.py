@@ -270,8 +270,11 @@ def _build_parser(**kwargs):
         action='store',
         dest='thermal_denoise_method',
         default=None,
-        choices=['mppca', 'nordic'],
-        help='Apply MP-PCA or NORDIC denoising to the BOLD data to remove thermal noise',
+        choices=['svht'],
+        help=(
+            'Remove thermal noise from the magnitude and phase data. '
+            '"svht" denoises their real and imaginary parts with svht_denoise.'
+        ),
     )
     g_phase.add_argument(
         '--return-all-components',
@@ -428,7 +431,6 @@ def _build_parser(**kwargs):
             'fieldmaps',
             'slicetiming',
             'fmap-jacobian',
-            'norf',
         ],
         help=(
             'Ignore selected aspects of the input dataset to disable corresponding '

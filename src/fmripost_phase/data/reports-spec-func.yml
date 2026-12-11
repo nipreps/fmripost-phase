@@ -8,6 +8,14 @@ sections:
 - name: Functional
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
+  - bids: {datatype: figures, desc: thermalnoise, suffix: bold}
+    subtitle: Thermal noise removed with svht_denoise
+    caption: The noise level (standard deviation) that svht_denoise estimated in each
+      voxel, and the number of components it retained there, each averaged over the real
+      and imaginary parts, which were denoised separately. The noise level should be
+      smooth, rising where the coil sensitivity falls, and the number of components
+      should be small compared with the number of volumes. This figure is only produced
+      with --thermal-denoise-method svht.
   - bids: {datatype: figures, desc: rois, suffix: bold}
     subtitle: Brain mask and HighCor regions of interest
     caption: The HighCor voxels (cyan, filled) are the 2% of the brain-mask voxels (red
