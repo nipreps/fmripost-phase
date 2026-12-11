@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
   "acres",
-  "fmriprep @ git+https://github.com/nipreps/fmriprep.git@master",
+  "fmriprep @ git+https://github.com/nipreps/fmriprep.git@main",
   "migas >= 0.4.0",
   "nipype >= 1.12.0",
   "nireports @ git+https://github.com/nipreps/nireports.git@main",
