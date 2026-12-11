@@ -7,7 +7,7 @@ Preprocessing of fMRI phase data using BIDS derivatives from magnitude preproces
 ```
 sub-<label>/[ses-<label>/]
     func/
-        # Unwrapped phase data
+        # Unwrapped phase data (--unwrap, disabled until multi-echo data are supported)
         <source_entities>[_space-<label>]_desc-unwrapped_bold.nii.gz
         # First derivative of phase image
         <source_entities>[_space-<label>]_desc-jump_bold.nii.gz

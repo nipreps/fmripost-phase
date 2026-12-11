@@ -33,7 +33,7 @@ laplacian = true
 noise_filter = 0.01
 regressors_all_comps = false
 retroicor = false
-unwrap_phase = true
+unwrap_phase = false
 
 [nipype]
 crashfile_format = "txt"

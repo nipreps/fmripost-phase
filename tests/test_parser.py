@@ -67,6 +67,15 @@ def test_respiration_is_opt_in(tmp_path):
     assert _parse(tmp_path, '--respiration').respiration is True
 
 
+def test_unwrap_is_disabled(tmp_path, capsys):
+    """--unwrap is refused, with the reason, and unwrapped phase is not written."""
+    assert _parse(tmp_path).unwrap_phase is False
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--unwrap')
+
+    assert '--unwrap is disabled for now' in capsys.readouterr().err
+
+
 def test_thermal_denoise_method(tmp_path):
     """svht is the only thermal denoising method."""
     assert _parse(tmp_path).thermal_denoise_method is None

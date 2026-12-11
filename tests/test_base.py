@@ -72,14 +72,17 @@ def test_init_fmripost_phase_wf():
 
         run_wf = 'sub_01_wf.single_run_task_rest_part_mag_wf'
         for node in (
-            'unwrap_phase',
+            'unwrap_phase_boldref',
             'calc_jolt',
             'ds_confounds',
-            'ds_unwrapped_boldref',
             'ds_jolt_anat',
             'ds_laplacian_std',
         ):
             assert workflow.get_node(f'{run_wf}.{node}') is not None, node
+
+        # The unwrapped phase is used internally, but not written out (--unwrap is disabled)
+        for node in ('unwrap_phase', 'ds_unwrapped_boldref', 'ds_unwrapped_anat'):
+            assert workflow.get_node(f'{run_wf}.{node}') is None, node
 
 
 def test_collect_bold_files_multi_echo(tmp_path):

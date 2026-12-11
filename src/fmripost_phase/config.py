@@ -600,7 +600,7 @@ class workflow(_Config):
     retroicor = None
     """Apply RETROICOR denoising."""
     unwrap_phase = None
-    """Write out unwrapped phase data."""
+    """Write out unwrapped phase data. ``--unwrap`` is disabled for now, so this is False."""
     ignore = None
     """Ignore particular steps for *fMRIPost-Phase*."""
     cifti_output = None

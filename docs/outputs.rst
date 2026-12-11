@@ -70,8 +70,10 @@ Functional derivatives
 ~~~~~~~~~~~~~~~~~~~~~~
 
 **Unwrapped phase data**.
-Unwrapped phase data are stored in the ``func/`` subfolder,
-if the ``--unwrap`` flag is used::
+Writing out unwrapped phase data (``--unwrap``) is disabled for now:
+ROMEO does not unwrap single-echo phase data reliably enough,
+and the option will return with multi-echo support.
+When enabled, unwrapped phase data are stored in the ``func/`` subfolder::
 
   sub-<label>/
     func/

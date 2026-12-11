@@ -59,6 +59,16 @@ def _build_parser(**kwargs):
                 d[name] = loc
             setattr(namespace, self.dest, d)
 
+    class DisabledOption(Action):
+        """An option that is kept in the interface, but refused for now."""
+
+        def __init__(self, option_strings, dest, reason, **kwargs):
+            self.reason = reason
+            super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            parser.error(f'{option_string} is disabled for now: {self.reason}')
+
     def _path_exists(path, parser):
         """Ensure a given path exists."""
         if path is None or not Path(path).exists():
@@ -197,9 +207,16 @@ def _build_parser(**kwargs):
     g_phase.add_argument(
         '--unwrap',
         dest='unwrap_phase',
-        action='store_true',
+        action=DisabledOption,
         default=False,
-        help='Write out unwrapped phase data.',
+        reason=(
+            'unwrapping single-echo phase data with ROMEO is not reliable enough to write '
+            'out. It will return with multi-echo support.'
+        ),
+        help=(
+            'Write out unwrapped phase data. Disabled for now, until multi-echo data, '
+            'which ROMEO unwraps more reliably, are supported.'
+        ),
     )
     g_phase.add_argument(
         '--jump',

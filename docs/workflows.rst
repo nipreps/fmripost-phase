@@ -72,7 +72,13 @@ fMRIPost-Phase will apply slice-timing correction to the magnitude data.
 Phase Unwrapping
 ****************
 
-fMRIPost-Phase will unwrap the phase data.
+The phase data are unwrapped in space with ROMEO, in BOLD reference space,
+after they are resampled there through their real and imaginary parts.
+The unwrapped phase is used for the confounds and for phase regression.
+Writing it out (``--unwrap``) is disabled for now:
+ROMEO does not unwrap single-echo phase data reliably enough,
+and unwrapping errors are spread further when the unwrapped phase is resampled to other spaces.
+The option will return with multi-echo support, which ROMEO unwraps more reliably.
 
 
 **********************************
