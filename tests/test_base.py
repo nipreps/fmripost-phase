@@ -133,7 +133,7 @@ def test_init_single_run_wf_requires_phase(tmp_path):
             init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
 
 
-def _write_fieldmap(deriv_dir, coeffs=True):
+def _write_fieldmap(deriv_dir, coeffs=True, raw_sources=None):
     """Add an fMRIPrep fieldmap that was applied to the skeleton's run."""
     import shutil
 
@@ -145,6 +145,11 @@ def _write_fieldmap(deriv_dir, coeffs=True):
     descs = ['preproc', 'magnitude', *(['coeff'] if coeffs else [])]
     for desc in descs:
         shutil.copy(mask, fmap_dir / f'sub-01_fmapid-auto00000_desc-{desc}_fieldmap.nii.gz')
+
+    if raw_sources is not None:
+        (fmap_dir / 'sub-01_fmapid-auto00000_desc-preproc_fieldmap.json').write_text(
+            json.dumps({'RawSources': raw_sources}),
+        )
 
 
 def _resampling_nodes(run_wf, name):
@@ -226,21 +231,26 @@ def test_init_single_run_wf_fieldmap_missing():
             init_single_run_wf(bold_file)
 
 
-@pytest.mark.parametrize(('method', 'jacobian'), [('PEPOLAR', True), ('PHASEDIFF', False)])
-def test_find_fieldmap_jacobian(monkeypatch, method, jacobian):
-    """As in fMRIPrep, the Jacobian is only used by default for PEPOLAR fieldmaps."""
-    from types import SimpleNamespace
+@pytest.mark.parametrize(
+    ('raw_sources', 'jacobian'),
+    [
+        (['bids:raw:sub-01/fmap/sub-01_dir-AP_epi.nii.gz', 'sub-01_dir-PA_epi.nii.gz'], True),
+        (['sub-01/fmap/sub-01_phasediff.nii.gz', 'sub-01/fmap/sub-01_magnitude1.nii.gz'], False),
+        (['sub-01/func/sub-01_task-rest_bold.nii.gz'], False),
+        (None, False),
+    ],
+)
+def test_find_fieldmap_jacobian(raw_sources, jacobian):
+    """As in fMRIPrep, the Jacobian is only used by default for PEPOLAR fieldmaps.
 
-    from sdcflows.fieldmaps import EstimatorType
-    from sdcflows.utils import wrangler
-
+    The method is read from the fieldmap's RawSources, without the raw fieldmap files,
+    which are not needed (and may not be downloaded) to postprocess the BOLD data.
+    """
     from fmripost_phase.workflows.base import _find_fieldmap
 
-    estimator = SimpleNamespace(bids_id='auto_00000', method=getattr(EstimatorType, method))
-    monkeypatch.setattr(wrangler, 'find_estimators', lambda **kwargs: [estimator])
     with mock_config():
         deriv_dir = config.execution.derivatives['fmriprep']
-        _write_fieldmap(deriv_dir)
+        _write_fieldmap(deriv_dir, raw_sources=raw_sources)
         xfm = 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt'
         boldref2fmap = str(deriv_dir / 'sub-01' / 'func' / xfm)
         fieldmap = _find_fieldmap(boldref2fmap, subject='01', session=None)

@@ -1140,13 +1140,10 @@ def _find_fieldmap(boldref2fmap, subject, session):
     and whether *fMRIPrep* would modulate the corrected magnitude by the Jacobian
     of the distortion (by default, only for PEPOLAR fieldmaps).
     """
-    import re
-
     from bids.layout import parse_file_entities
     from bids.utils import listify
     from fmriprep.utils.bids import collect_fmap_derivatives
     from sdcflows.fieldmaps import EstimatorType
-    from sdcflows.utils.wrangler import find_estimators
 
     if not boldref2fmap or 'fieldmaps' in config.workflow.ignore:
         return None
@@ -1171,20 +1168,70 @@ def _find_fieldmap(boldref2fmap, subject, session):
     # fMRIPrep's default: modulate by the Jacobian only for PEPOLAR fieldmaps
     jacobian = False
     if 'fmap-jacobian' not in config.workflow.ignore:
-        estimators = find_estimators(
-            layout=config.execution.layout,
-            subject=subject,
-            sessions=[session] if session else None,
-            fmapless=False,
-        )
-        # fMRIPrep names the fieldmap after the estimator's ID, without non-alphanumerics
-        jacobian = any(
-            re.sub(r'[^a-zA-Z0-9]', '', est.bids_id) == fmapid
-            and est.method == EstimatorType.PEPOLAR
-            for est in estimators
-        )
+        method = _fieldmap_method(found.get('fieldmap'))
+        if method is None:
+            config.loggers.workflow.warning(
+                f'The estimation method of fieldmap {fmapid} could not be determined from '
+                'the RawSources of its sidecar, so the magnitude-derived series will not '
+                'be modulated by the Jacobian of the distortion.'
+            )
+
+        jacobian = method == EstimatorType.PEPOLAR
 
     return {'id': fmapid, 'coeffs': listify(found['coeffs']), 'jacobian': jacobian}
+
+
+def _fieldmap_method(fieldmap):
+    """The SDCFlows estimation method of a fieldmap, from the raw files it was estimated from.
+
+    SDCFlows lists those files (without the anatomical images of fieldmap-less estimation)
+    in the ``RawSources`` of the fieldmap's sidecar.
+    Their suffix sets the method, as when SDCFlows finds the estimators,
+    except that a single BOLD-like series can only be fieldmap-less (SyN) estimation,
+    as PEPOLAR estimation needs at least two phase-encoding directions.
+
+    >>> import json, tempfile
+    >>> from pathlib import Path
+    >>> tmp = Path(tempfile.mkdtemp())
+    >>> def method(*sources):
+    ...     (tmp / 'f_fieldmap.json').write_text(json.dumps({'RawSources': list(sources)}))
+    ...     return _fieldmap_method(str(tmp / 'f_fieldmap.nii.gz')).name
+    >>> method('bids:raw:sub-01/fmap/sub-01_dir-AP_epi.nii.gz', 'sub-01_dir-PA_epi.nii.gz')
+    'PEPOLAR'
+    >>> method('sub-01/fmap/sub-01_phasediff.nii.gz', 'sub-01/fmap/sub-01_magnitude1.nii.gz')
+    'PHASEDIFF'
+    >>> method('sub-01/func/sub-01_task-rest_bold.nii.gz')
+    'ANAT'
+    >>> _fieldmap_method(None) is None
+    True
+    """
+    import json
+    from pathlib import Path
+
+    from sdcflows.fieldmaps import MODALITIES, EstimatorType
+
+    if not fieldmap:
+        return None
+
+    sidecar = Path(str(fieldmap).removesuffix('.gz').removesuffix('.nii') + '.json')
+    if not sidecar.exists():
+        return None
+
+    sources = json.loads(sidecar.read_text()).get('RawSources') or []
+    suffixes = {Path(str(source)).name.split('.')[0].rpartition('_')[-1] for source in sources}
+    methods = {MODALITIES[suffix] for suffix in suffixes if suffix in MODALITIES}
+    if EstimatorType.PHASEDIFF in methods:
+        # Phase-difference fieldmaps come with their magnitude images
+        return EstimatorType.PHASEDIFF
+
+    if len(methods) != 1:
+        return None
+
+    method = methods.pop()
+    if method == EstimatorType.PEPOLAR and len(sources) < 2:
+        return EstimatorType.ANAT
+
+    return method
 
 
 def _oxford_join(items):
