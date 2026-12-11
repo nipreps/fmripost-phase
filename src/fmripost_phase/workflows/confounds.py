@@ -27,6 +27,8 @@ def init_bold_confs_wf(
     mem_gb: float,
     metadata: dict,
     regressors_all_comps: bool,
+    respiration: bool = False,
+    respiration_mem_gb: float = 8.0,
     name: str = 'bold_confs_wf',
 ):
     """Build a workflow to generate and write out confounding signals.
@@ -36,33 +38,66 @@ def init_bold_confs_wf(
     regressors in a :abbr:`GLM (general linear model)`.
     The following confounds are calculated, with column headings in parentheses:
 
-    #. HighCor (``h_comp_cor_XX``)
+    #. HighCor (``h_comp_cor_XX``), from the phase data in BOLD reference space,
+       and the mean phase within the HighCor mask (``highcor``)
+    #. Respiration estimated from the phase data, slice by slice (``phase_resp``),
+       and its respiration variation (``phase_resp_rv``), if ``respiration`` is set
 
     Prior to estimating hCompCor, non-steady-state volumes are
     censored and high-pass filtered using a :abbr:`DCT (discrete cosine transform)` basis.
     The cosine basis, as well as one regressor per censored volume, are included
     for convenience.
 
+    Parameters
+    ----------
+    respiration : :obj:`bool`
+        Estimate the respiratory waveform from the unrealigned magnitude and phase
+        (``inputnode.magnitude_native`` and ``inputnode.phase_native``),
+        which needs ``SliceTiming`` in ``metadata``.
+
     XXX: What about tissue time series from the jolt and/or jump files?
     """
-    from bids.utils import listify
     from fmriprep.interfaces.confounds import FilterDropped
     from fmriprep.utils.bids import dismiss_echo
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
-    from nireports.interfaces.nuisance import CompCorVariancePlot
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.images import SignalExtraction
     from niworkflows.interfaces.patches import RobustTCompCor as TCompCor
-    from niworkflows.interfaces.reportlets.masks import ROIsPlot
     from niworkflows.interfaces.utility import TSV2JSON
 
     from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.confounds import GatherConfounds
+    from fmripost_phase.interfaces.plotting import HighCorROIPlot, HighCorVariancePlot
     from fmripost_phase.utils.utils import clean_datasinks
 
     workflow = Workflow(name=name)
+    workflow.__desc__ = """\
+Confounding time series were calculated from the phase data in BOLD reference space.
+HighCor components [the phase analog of *tCompCor*, @compcor] were extracted from the
+voxels with the highest temporal variance of the phase within the brain mask (the top
+2%), after high-pass filtering with a discrete cosine basis and the removal of
+non-steady-state volumes.
+The mean phase within the same voxels was also extracted.
+"""
+    if respiration:
+        workflow.__desc__ += """\
+The respiratory waveform was estimated from the unrealigned phase data, slice by slice,
+following the approach validated against respiration belts in the fMRI-phase-sandbox
+(see the *fMRIPost-Phase* documentation) and related to PREPAIR [@prepair].
+The temporal change of the phase relative to a complex moving average over 21 volumes
+was converted to a change of the magnetic field and high-pass filtered at 0.08 Hz,
+and a rank-one model, with one spatial
+pattern and one waveform sampled at the acquisition time of each slice group, was
+fitted by alternating least squares.
+Sampling the waveform at the slice-group times, rather than once per volume, avoids
+aliasing when the breathing rate approaches the Nyquist rate of the repetition time.
+The waveform's reliability was assessed without a belt from the correlation between
+waveforms fitted separately to the two halves of the brain.
+The waveform, averaged over the acquisition of each volume, and its respiration
+variation [the standard deviation in a 6 s window, @rv] were added to the confounds.
+"""
 
     inputnode = pe.Node(
         niu.IdentityInterface(
@@ -71,6 +106,8 @@ def init_bold_confs_wf(
                 'bold_mask',
                 'boldref',
                 'skip_vols',
+                'magnitude_native',
+                'phase_native',
             ],
         ),
         name='inputnode',
@@ -131,13 +168,16 @@ def init_bold_confs_wf(
         ),
         name='hcc_metadata_fmt',
     )
+    merge_metadata = pe.Node(
+        niu.Function(function=_merge_dicts, input_names=['first', 'second']),
+        name='merge_metadata',
+        run_without_submitting=True,
+    )
+    if not respiration:
+        merge_metadata.inputs.second = {}
 
     # Generate reportlet (ROIs)
-    rois_plot = pe.Node(
-        ROIsPlot(colors=['b'], generate_report=True),
-        name='rois_plot',
-        mem_gb=mem_gb,
-    )
+    rois_plot = pe.Node(HighCorROIPlot(), name='rois_plot', mem_gb=mem_gb)
     ds_report_bold_rois = pe.Node(
         DerivativesDataSink(desc='rois', datatype='figures', dismiss_entities=dismiss_echo()),
         name='ds_report_bold_rois',
@@ -145,21 +185,15 @@ def init_bold_confs_wf(
         mem_gb=DEFAULT_MEMORY_MIN_GB,
     )
 
-    # Generate reportlet (CompCor)
-    compcor_plot = pe.Node(
-        CompCorVariancePlot(
-            variance_thresholds=(0.5, 0.7, 0.9),
-            metadata_sources=['HighCor'],
-        ),
-        name='compcor_plot',
-    )
-    ds_report_compcor = pe.Node(
+    # Generate reportlet (variance explained by the HighCor components)
+    highcor_plot = pe.Node(HighCorVariancePlot(), name='highcor_plot')
+    ds_report_highcor = pe.Node(
         DerivativesDataSink(
-            desc='compcorvar',
+            desc='highcorvar',
             datatype='figures',
             dismiss_entities=dismiss_echo(),
         ),
-        name='ds_report_compcor',
+        name='ds_report_highcor',
         run_without_submitting=True,
         mem_gb=DEFAULT_MEMORY_MIN_GB,
     )
@@ -180,7 +214,8 @@ def init_bold_confs_wf(
         ]),
         (highcor, hcc_metadata_filter, [('metadata_file', 'in_file')]),
         (hcc_metadata_filter, hcc_metadata_fmt, [('out_file', 'in_file')]),
-        (hcc_metadata_fmt, outputnode, [('output', 'confounds_metadata')]),
+        (hcc_metadata_fmt, merge_metadata, [('output', 'first')]),
+        (merge_metadata, outputnode, [('out', 'confounds_metadata')]),
         (highcor, outputnode, [('high_variance_masks', 'highcor_mask')]),
         (inputnode, rois_plot, [
             ('boldref', 'in_file'),
@@ -188,11 +223,61 @@ def init_bold_confs_wf(
         ]),
         (highcor, rois_plot, [('high_variance_masks', 'in_rois')]),
         (rois_plot, ds_report_bold_rois, [('out_report', 'in_file')]),
-        (highcor, compcor_plot, [(('metadata_file', listify), 'metadata_files')]),
-        (compcor_plot, ds_report_compcor, [('out_file', 'in_file')]),
+        (highcor, highcor_plot, [('metadata_file', 'metadata_file')]),
+        (highcor_plot, ds_report_highcor, [('out_file', 'in_file')]),
     ])  # fmt:skip
 
+    if respiration:
+        from fmripost_phase.interfaces.respiration import PhaseRespiration
+
+        phase_resp = pe.Node(
+            PhaseRespiration(
+                echo_time=metadata['EchoTime'],
+                repetition_time=metadata['RepetitionTime'],
+                slice_timing=metadata['SliceTiming'],
+                slice_encoding_direction=metadata.get('SliceEncodingDirection', 'k'),
+            ),
+            name='phase_resp',
+            mem_gb=respiration_mem_gb,
+        )
+        ds_physio = pe.Node(
+            DerivativesDataSink(
+                desc='phaseresp',
+                part='phase',
+                suffix='physio',
+                extension='.tsv.gz',
+            ),
+            name='ds_physio',
+            run_without_submitting=True,
+            mem_gb=DEFAULT_MEMORY_MIN_GB,
+        )
+        ds_report_respiration = pe.Node(
+            DerivativesDataSink(desc='respiration', datatype='figures'),
+            name='ds_report_respiration',
+            run_without_submitting=True,
+            mem_gb=DEFAULT_MEMORY_MIN_GB,
+        )
+        workflow.connect([
+            (inputnode, phase_resp, [
+                ('magnitude_native', 'magnitude'),
+                ('phase_native', 'phase'),
+                ('skip_vols', 'skip_vols'),
+            ]),
+            (phase_resp, concat, [('confounds_file', 'respiration')]),
+            (phase_resp, merge_metadata, [('confounds_metadata', 'second')]),
+            (phase_resp, ds_physio, [
+                ('physio_file', 'in_file'),
+                ('physio_metadata', 'meta_dict'),
+            ]),
+            (phase_resp, ds_report_respiration, [('out_report', 'in_file')]),
+        ])  # fmt:skip
+
     return clean_datasinks(workflow)
+
+
+def _merge_dicts(first, second):
+    """Merge two dictionaries; the second wins on shared keys."""
+    return {**(first or {}), **(second or {})}
 
 
 def init_carpetplot_wf(

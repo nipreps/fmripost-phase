@@ -9,26 +9,53 @@ sections:
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
   - bids: {datatype: figures, desc: rois, suffix: bold}
-    caption: Brain mask (red contour) and the voxels with the highest temporal variance
-      in the phase data (blue), from which the HighCor (hCompCor) components are drawn.
     subtitle: Brain mask and HighCor regions of interest
-  - bids: {datatype: figures, desc: compcorvar, suffix: bold}
-    caption: The cumulative variance explained by the first k HighCor components,
-      for each k. The number of components needed to explain 50, 70 and 90 percent
-      of the variance is marked.
-    subtitle: Variance explained by HighCor components
+    caption: The HighCor voxels (cyan, filled) are the 2% of the brain-mask voxels (red
+      contour) with the highest temporal variance of the phase. Phase noise is inversely
+      proportional to the magnitude, so these voxels often lie at the edge of the brain,
+      near air-tissue boundaries and in large vessels. The title gives the number of
+      voxels and the fraction of them within 2 voxels of the edge of the mask.
+  - bids: {datatype: figures, desc: highcorvar, suffix: bold}
+    subtitle: Variance explained by the HighCor components
+    caption: The cumulative variance of the phase in the HighCor voxels explained by the
+      first k HighCor components, with k on a log scale. The dots mark the number of
+      components needed to explain 50, 70 and 90 percent of the variance, and the dashed
+      line the number retained as confounds.
+  - bids: {datatype: figures, desc: respiration, suffix: bold}
+    subtitle: Respiration estimated from the phase
+    caption: The respiratory waveform estimated from the phase, slice by slice, without a
+      respiration belt. From the top - the whole run, with the averages over each volume
+      that form the phase_resp confound; a 60 s excerpt showing the samples at the
+      slice-group times, which resolve breathing faster than the Nyquist rate of the TR;
+      the spectrum, with the breathing rate and the TR's Nyquist rate, and the
+      respiration variation (the phase_resp_rv confound); and quality in 60 s windows.
+      The split-half |r| correlates the waveforms fitted to the two halves of the brain;
+      below 0.95 (dotted line), the waveform is unreliable. The spectral peak fraction is
+      low when breathing is irregular, so that the breathing rate is uncertain. The title
+      says whether the run passed the reliability checks (split-half |r| of at least 0.95
+      and a one-signed spatial pattern). This figure is only produced for multiband data
+      with SliceTiming.
   - bids: {datatype: figures, desc: unwrappedCarpetplot, suffix: bold}
     subtitle: Unwrapped phase
+    caption: Carpet plot of the phase after unwrapping with ROMEO. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: joltCarpetplot, suffix: bold}
     subtitle: Phase jolt
+    caption: Carpet plot of the phase jolt, the L1 norm of the second spatial derivatives
+      of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: jumpCarpetplot, suffix: bold}
     subtitle: Phase jump
+    caption: Carpet plot of the phase jump, the L1 norm of the first spatial derivatives of
+      the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: laplacianCarpetplot, suffix: bold}
     subtitle: Phase Laplacian
+    caption: Carpet plot of the spatial Laplacian of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: phaseDenoisedCarpetplot, suffix: bold}
     subtitle: Phase-denoised magnitude
+    caption: Carpet plot of the magnitude data after regression of the phase data. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: phaseNoiseCarpetplot, suffix: bold}
     subtitle: Phase-derived noise
+    caption: Carpet plot of the phase-derived noise removed from the magnitude data.
+      Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
 - name: About
   nested: true
   reportlets:

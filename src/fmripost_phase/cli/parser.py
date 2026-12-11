@@ -418,10 +418,13 @@ def _build_parser(**kwargs):
             'slicetiming',
             'fmap-jacobian',
             'norf',
+            'respiration',
         ],
         help=(
             'Ignore selected aspects of the input dataset to disable corresponding '
-            'parts of the resampling workflow (a space delimited list)'
+            'parts of the resampling workflow (a space delimited list). '
+            '"respiration" skips the estimation of the respiratory waveform from the '
+            'phase data, which otherwise runs for multiband data with SliceTiming.'
         ),
     )
     g_conf.add_argument(

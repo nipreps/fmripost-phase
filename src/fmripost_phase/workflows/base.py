@@ -728,11 +728,26 @@ def init_single_run_wf(bold_file):
         # Run GIFT ICA
         raise NotImplementedError('GIFT ICA is not yet implemented.')
 
+    # Estimate respiration from the phase, slice by slice. This needs the slice times,
+    # and is meant for multiband data, whose many slice groups per TR sample breathing
+    # well above the TR's Nyquist rate.
+    respiration = _run_respiration(bold_metadata)
+    if 'respiration' in config.workflow.ignore:
+        respiration = False
+    elif not respiration:
+        config.loggers.workflow.info(
+            'Respiration will not be estimated from the phase data, '
+            'as it needs multiband data with SliceTiming.'
+        )
+
     # Compute confounds, including HighCor
     bold_confounds_wf = init_bold_confs_wf(
         mem_gb=mem_gb['largemem'],
         metadata=bold_metadata,
         regressors_all_comps=config.workflow.regressors_all_comps,
+        respiration=respiration,
+        # Measured peak: 2.7 times the file size, on a 110x110x72x363 series
+        respiration_mem_gb=mem_gb['filesize'] * 3,
         name='bold_confounds_wf',
     )
     bold_confounds_wf.inputs.inputnode.skip_vols = skip_vols
@@ -742,6 +757,10 @@ def init_single_run_wf(bold_file):
             ('boldref', 'inputnode.boldref'),
         ]),
         (phase_boldref_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.phase')]),
+        (denoise_buffer, bold_confounds_wf, [
+            ('magnitude', 'inputnode.magnitude_native'),
+            ('phase', 'inputnode.phase_native'),
+        ]),
     ])  # fmt:skip
 
     ds_confounds = pe.Node(
@@ -1080,6 +1099,26 @@ def init_single_run_wf(bold_file):
     if config.workflow.cifti_output:
         ...
 
+    workflow.__desc__ = _run_description(
+        denoise_method=config.workflow.thermal_denoise_method,
+        has_norf=has_norf,
+        slice_timing=run_stc,
+        multiecho=multiecho,
+        # The phase is always unwrapped, as the confounds are computed from it;
+        # --unwrap only controls whether the unwrapped phase is written out.
+        unwrap=True,
+        laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
+        spaces=[
+            *(
+                ['the BOLD reference space']
+                if nonstd_spaces & {'func', 'run', 'bold', 'boldref', 'sbref'}
+                else []
+            ),
+            *(['the anatomical (T1w) space'] if nonstd_spaces & {'anat', 'T1w'} else []),
+            *spaces.get_spaces(nonstandard=False, dim=(3,)),
+        ],
+    )
+
     # Fill-in datasinks seen so far
     for node in workflow.list_node_names():
         if node.split('.')[-1].startswith('ds_'):
@@ -1089,8 +1128,95 @@ def init_single_run_wf(bold_file):
     return workflow
 
 
+def _run_description(denoise_method, has_norf, slice_timing, multiecho, unwrap, laynii, spaces):
+    """Methods boilerplate for the postprocessing of one run.
+
+    >>> text = _run_description(None, False, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
+    >>> 'ROMEO' in text and 'LayNii' in text and 'NORDIC' not in text
+    True
+    """
+    text = """
+The raw phase data were rescaled to radians.
+"""
+    if denoise_method == 'nordic':
+        noise = ''
+        if has_norf:
+            noise = ', with the noise level estimated from the no-RF (noise) volumes'
+
+        text += f"""\
+The complex-valued magnitude and phase data were denoised with NORDIC
+[@moeller2021noise; @vizioli2021lowering]{noise}.
+"""
+    elif denoise_method == 'mppca':
+        text += """\
+The complex-valued magnitude and phase data were denoised with MP-PCA
+[*dwidenoise*, @tournier2019mrtrix3; @cordero2019complex].
+"""
+
+    if slice_timing:
+        text += """\
+The magnitude data were slice-time corrected with *3dTshift* from AFNI [@afni].
+"""
+
+    if unwrap:
+        if multiecho:
+            text += """\
+The phase data of all echoes were unwrapped jointly with *warpkit*, which uses ROMEO [@romeo].
+"""
+        else:
+            text += """\
+The phase data were unwrapped in space with ROMEO [@romeo], guided by the magnitude data.
+"""
+
+    if laynii:
+        names = {
+            'jolt': 'phase jolt (the L1 norm of the second spatial derivatives of the phase)',
+            'jump': 'phase jump (the L1 norm of the first spatial derivatives of the phase)',
+            'laplacian': 'spatial Laplacian of the phase (from circular differences)',
+        }
+        listed = '; '.join(names[d] for d in laynii)
+        text += f"""\
+From the wrapped phase, the following were computed with LayNii [@laynii]: {listed}.
+"""
+
+    if spaces:
+        listed = spaces[0] if len(spaces) == 1 else f'{", ".join(spaces[:-1])} and {spaces[-1]}'
+        text += f"""\
+The derivatives were resampled to {listed} in a single interpolation step,
+using the head-motion, coregistration and spatial normalization transforms
+estimated by *fMRIPrep* [@fmriprep1; @fmriprep2].
+"""
+
+    return text
+
+
 def _prefix(subid):
     return subid if subid.startswith('sub-') else f'sub-{subid}'
+
+
+def _run_respiration(metadata):
+    """Whether the respiratory waveform can be estimated from the phase, slice by slice.
+
+    It needs ``SliceTiming`` and multiband data: a ``MultibandAccelerationFactor``
+    above 1 or, without that field, fewer distinct slice times than slices.
+
+    >>> _run_respiration({'SliceTiming': [0, 0.5, 0, 0.5], 'MultibandAccelerationFactor': 2})
+    True
+    >>> _run_respiration({'SliceTiming': [0, 0.5, 0, 0.5]})
+    True
+    >>> _run_respiration({'SliceTiming': [0, 0.25, 0.5, 0.75]})
+    False
+    >>> _run_respiration({'MultibandAccelerationFactor': 4})
+    False
+    """
+    slice_timing = metadata.get('SliceTiming')
+    if not slice_timing:
+        return False
+
+    if 'MultibandAccelerationFactor' in metadata:
+        return metadata['MultibandAccelerationFactor'] > 1
+
+    return len({round(float(t), 4) for t in slice_timing}) < len(slice_timing)
 
 
 def _add_sources(meta, sources, dataset_links):
