@@ -25,6 +25,7 @@
 import os
 
 import nibabel as nb
+import numpy as np
 from nipype.interfaces.base import (
     BaseInterfaceInputSpec,
     CommandLine,
@@ -34,6 +35,14 @@ from nipype.interfaces.base import (
     TraitedSpec,
     traits,
 )
+
+
+def _float_image(data, reference):
+    """Make a float32 image of ``data``, with the affine and header of ``reference``."""
+    img = nb.Nifti1Image(data.astype(np.float32), reference.affine, reference.header)
+    img.set_data_dtype(np.float32)
+    img.header.set_slope_inter(1, 0)
+    return img
 
 
 class _CartesianToPolarInputSpec(BaseInterfaceInputSpec):
@@ -58,14 +67,15 @@ class CartesianToPolar(SimpleInterface):
         self._results['magnitude'] = os.path.abspath('magnitude.nii.gz')
         self._results['phase'] = os.path.abspath('phase.nii.gz')
         real_img = nb.load(self.inputs.real)
-        real_data = real_img.get_fdata()
+        real_data = real_img.get_fdata(dtype=np.float32)
         imaginary_img = nb.load(self.inputs.imaginary)
-        imaginary_data = imaginary_img.get_fdata()
+        imaginary_data = imaginary_img.get_fdata(dtype=np.float32)
 
         magnitude_data = to_mag(real_data, imaginary_data)
         phase_data = to_phase(real_data, imaginary_data)
-        magnitude_img = nb.Nifti1Image(magnitude_data, real_img.affine, real_img.header)
-        phase_img = nb.Nifti1Image(phase_data, real_img.affine, real_img.header)
+        # Written as float32, whatever the input data type (e.g., int16 magnitude)
+        magnitude_img = _float_image(magnitude_data, real_img)
+        phase_img = _float_image(phase_data, real_img)
         magnitude_img.to_filename(self._results['magnitude'])
         phase_img.to_filename(self._results['phase'])
         return runtime
@@ -93,14 +103,15 @@ class PolarToCartesian(SimpleInterface):
         self._results['real'] = os.path.abspath('real.nii.gz')
         self._results['imaginary'] = os.path.abspath('imaginary.nii.gz')
         magnitude_img = nb.load(self.inputs.magnitude)
-        magnitude_data = magnitude_img.get_fdata()
+        magnitude_data = magnitude_img.get_fdata(dtype=np.float32)
         phase_img = nb.load(self.inputs.phase)
-        phase_data = phase_img.get_fdata()
+        phase_data = phase_img.get_fdata(dtype=np.float32)
 
         real_data = to_real(magnitude_data, phase_data)
         imaginary_data = to_imag(magnitude_data, phase_data)
-        real_img = nb.Nifti1Image(real_data, magnitude_img.affine, magnitude_img.header)
-        imaginary_img = nb.Nifti1Image(imaginary_data, magnitude_img.affine, magnitude_img.header)
+        # Written as float32, whatever the input data type (e.g., int16 magnitude)
+        real_img = _float_image(real_data, magnitude_img)
+        imaginary_img = _float_image(imaginary_data, magnitude_img)
         real_img.to_filename(self._results['real'])
         imaginary_img.to_filename(self._results['imaginary'])
         return runtime

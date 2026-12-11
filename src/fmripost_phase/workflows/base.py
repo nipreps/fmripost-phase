@@ -306,7 +306,7 @@ def init_single_run_wf(bold_file):
     from smriprep.workflows.outputs import init_template_iterator_wf
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.complex import Scale2Radians
+    from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian, Scale2Radians
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
@@ -609,69 +609,109 @@ def init_single_run_wf(bold_file):
     # so the series match the head-motion transforms and the confounds,
     # and the number of non-steady-state volumes is passed to the steps that skip them.
 
-    # Unwrap phase with warpkit (multi-echo) or ROMEO (single-echo)
-    if multiecho:
-        # Rescale phase to 0 to 2*pi before unwrapping
-        phase_to_radians2 = pe.Node(
-            Scale2Radians(scale='2pi'),
-            name='phase_to_radians2',
-        )
-        workflow.connect([(denoise_buffer, phase_to_radians2, [('phase', 'in_file')])])
+    def _init_unwrap(suffix, phase_from, magnitude_from):
+        """Unwrap the phase in space with warpkit (multi-echo) or ROMEO (single-echo).
 
-        # Convert metadata dictionaries to JSON files
-        metadata_to_jsons = pe.Node(
-            DictToJSON(),
-            name='metadata_to_jsons',
-        )
-        metadata_to_jsons.inputs.in_dicts = bold_metadata
+        ``phase_from`` and ``magnitude_from`` are (node, field) pairs of the wrapped phase
+        (in radians, -pi to pi) and the magnitude to guide the unwrapping.
+        """
+        if multiecho:
+            # Rescale phase to 0 to 2*pi before unwrapping
+            phase_to_radians2 = pe.Node(
+                Scale2Radians(scale='2pi'),
+                name=f'phase_to_radians2{suffix}',
+            )
+            workflow.connect([(phase_from[0], phase_to_radians2, [(phase_from[1], 'in_file')])])
 
-        unwrap_phase = pe.Node(
-            WarpkitUnwrap(
-                noise_frames=0,
-                debug=False,
-                wrap_limit=False,
-                n_cpus=config.nipype.omp_nthreads,
-            ),
-            name='unwrap_phase',
-            n_procs=config.nipype.omp_nthreads,
-        )
-        workflow.connect([
-            (phase_to_radians2, unwrap_phase, [('out_file', 'phase')]),
-            (metadata_to_jsons, unwrap_phase, [('json_files', 'metadata')]),
-        ])  # fmt:skip
-    else:
-        # ROMEO uses data in radians (-pi to pi)
-        unwrap_phase = pe.Node(
-            ROMEOUnwrap(
-                no_scale=True,
-                echo_times=bold_metadata['EchoTime'] * 1000,
-                mask='nomask',
-            ),
-            name='unwrap_phase',
-        )
-        workflow.connect([(denoise_buffer, unwrap_phase, [('phase', 'phase')])])
+            # Convert metadata dictionaries to JSON files
+            metadata_to_jsons = pe.Node(
+                DictToJSON(),
+                name=f'metadata_to_jsons{suffix}',
+            )
+            metadata_to_jsons.inputs.in_dicts = bold_metadata
 
-    workflow.connect([(stc_buffer, unwrap_phase, [('bold_file', 'magnitude')])])
+            unwrap = pe.Node(
+                WarpkitUnwrap(
+                    noise_frames=0,
+                    debug=False,
+                    wrap_limit=False,
+                    n_cpus=config.nipype.omp_nthreads,
+                ),
+                name=f'unwrap_phase{suffix}',
+                n_procs=config.nipype.omp_nthreads,
+            )
+            workflow.connect([
+                (phase_to_radians2, unwrap, [('out_file', 'phase')]),
+                (metadata_to_jsons, unwrap, [('json_files', 'metadata')]),
+            ])  # fmt:skip
+        else:
+            # ROMEO uses data in radians (-pi to pi)
+            unwrap = pe.Node(
+                ROMEOUnwrap(
+                    no_scale=True,
+                    echo_times=bold_metadata['EchoTime'] * 1000,
+                    mask='nomask',
+                ),
+                name=f'unwrap_phase{suffix}',
+            )
+            workflow.connect([(phase_from[0], unwrap, [(phase_from[1], 'phase')])])
 
-    # Warp to boldref space (motion correction)
-    # XXX: Magnitude and phase data should be combined, split into real and imaginary,
-    # and then transformed.
-    phase_boldref_wf = _init_resample_wf(
-        'phase_boldref_wf',
+        workflow.connect([(magnitude_from[0], unwrap, [(magnitude_from[1], 'magnitude')])])
+        return unwrap
+
+    # Warp to boldref space (motion correction). The phase wraps, so interpolating it
+    # directly would blend values across 2*pi jumps. Instead, the magnitude and the
+    # wrapped phase are converted to real and imaginary parts, which vary smoothly in
+    # space, these are resampled, and the result is converted back to magnitude and phase.
+    # Both series go through the same transforms (head motion only, no slice timing
+    # correction or fieldmap), so HighCor can correlate them voxel by voxel.
+    to_cartesian = pe.Node(
+        PolarToCartesian(),
+        name='to_cartesian',
+        mem_gb=mem_gb['filesize'] * 4,
+    )
+    workflow.connect([
+        (denoise_buffer, to_cartesian, [
+            ('magnitude', 'magnitude'),
+            ('phase', 'phase'),
+        ]),
+    ])  # fmt:skip
+
+    real_boldref_wf = _init_resample_wf(
+        'real_boldref_wf',
         motion_correct=True,
         target='boldref',
     )
-    workflow.connect([(unwrap_phase, phase_boldref_wf, [('unwrapped', 'inputnode.bold_file')])])
-
-    # HighCor correlates the magnitude and phase of every voxel, so the magnitude goes
-    # through exactly the phase's transforms (head motion only, no slice timing
-    # correction or fieldmap), keeping both series on the same grid and sampling times.
-    mag_highcor_wf = _init_resample_wf(
-        'mag_highcor_wf',
+    imaginary_boldref_wf = _init_resample_wf(
+        'imaginary_boldref_wf',
         motion_correct=True,
         target='boldref',
     )
-    workflow.connect([(denoise_buffer, mag_highcor_wf, [('magnitude', 'inputnode.bold_file')])])
+    to_polar = pe.Node(
+        CartesianToPolar(),
+        name='to_polar',
+        mem_gb=mem_gb['filesize'] * 4,
+    )
+    workflow.connect([
+        (to_cartesian, real_boldref_wf, [('real', 'inputnode.bold_file')]),
+        (to_cartesian, imaginary_boldref_wf, [('imaginary', 'inputnode.bold_file')]),
+        (real_boldref_wf, to_polar, [('outputnode.bold_file', 'real')]),
+        (imaginary_boldref_wf, to_polar, [('outputnode.bold_file', 'imaginary')]),
+    ])  # fmt:skip
+
+    # Unwrap the resampled phase in space, in boldref space
+    unwrap_boldref = _init_unwrap(
+        '_boldref',
+        phase_from=(to_polar, 'phase'),
+        magnitude_from=(to_polar, 'magnitude'),
+    )
+    if config.workflow.unwrap_phase:
+        # Unwrap the phase in the run's native space too, for the native-space derivative
+        unwrap_phase = _init_unwrap(
+            '',
+            phase_from=(denoise_buffer, 'phase'),
+            magnitude_from=(stc_buffer, 'bold_file'),
+        )
 
     # XXX: Maybe move these derivatives to a separate workflow.
     if config.workflow.retroicor:
@@ -697,7 +737,7 @@ def init_single_run_wf(bold_file):
         )
         workflow.connect([
             (inputnode, phase_regression_wf, [('bold_mask', 'inputnode.bold_mask')]),
-            (phase_boldref_wf, phase_regression_wf, [('outputnode.bold_file', 'inputnode.phase')]),
+            (unwrap_boldref, phase_regression_wf, [('unwrapped', 'inputnode.phase')]),
             (mag_boldref_wf, phase_regression_wf, [
                 ('outputnode.bold_file', 'inputnode.magnitude'),
             ]),
@@ -765,8 +805,8 @@ def init_single_run_wf(bold_file):
             ('bold_mask', 'inputnode.bold_mask'),
             ('boldref', 'inputnode.boldref'),
         ]),
-        (phase_boldref_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.phase')]),
-        (mag_highcor_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.magnitude')]),
+        (unwrap_boldref, bold_confounds_wf, [('unwrapped', 'inputnode.phase')]),
+        (to_polar, bold_confounds_wf, [('magnitude', 'inputnode.magnitude')]),
         (denoise_buffer, bold_confounds_wf, [
             ('magnitude', 'inputnode.magnitude_native'),
             ('phase', 'inputnode.phase_native'),
@@ -883,7 +923,7 @@ def init_single_run_wf(bold_file):
         }
         workflow.connect([
             (unwrap_phase, native_buffer, [('unwrapped', 'unwrapped')]),
-            (phase_boldref_wf, boldref_buffer, [('outputnode.bold_file', 'unwrapped')]),
+            (unwrap_boldref, boldref_buffer, [('unwrapped', 'unwrapped')]),
         ])  # fmt:skip
 
     # Sidecar metadata of the derivatives, with the files they derive from as BIDS URIs.
@@ -1162,7 +1202,7 @@ def _run_description(denoise_method, has_norf, slice_timing, multiecho, unwrap, 
     >>> 'ROMEO' in text and 'LayNii' in text and 'NORDIC' not in text
     True
     >>> len(text.strip().split('\\n\\n'))
-    4
+    5
     """
     paragraphs = []
 
@@ -1186,6 +1226,13 @@ The complex-valued magnitude and phase data were then denoised with MP-PCA
 The magnitude data were slice-time corrected with *3dTshift* from AFNI [@afni]."""
 
     paragraphs.append(prep)
+
+    paragraphs.append("""\
+To bring the data to the BOLD reference space without interpolating across phase wraps,
+the magnitude and (wrapped) phase data were converted to real and imaginary parts.
+These were resampled in a single interpolation step (cubic B-spline), using the
+head-motion transforms estimated by *fMRIPrep* [@fmriprep1; @fmriprep2], and converted
+back to magnitude and phase.""")
 
     if unwrap:
         if multiecho:
