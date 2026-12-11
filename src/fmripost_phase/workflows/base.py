@@ -338,15 +338,12 @@ def init_single_run_wf(bold_file):
     entities = run_entities(bold_file)
     raw_entities = {**entities, 'echo': parse_file_entities(bold_file).get('echo')}
 
-    # Attempt to extract the associated fmap ID
-    fmapid = None
-
     # Collect raw magnitude and phase data
     functional_cache = collect_derivatives(
         raw_dataset=config.execution.layout,
         derivatives_dataset=None,
         entities=raw_entities,
-        fieldmap_id=fmapid,
+        fieldmap_id=None,
         allow_multiple=False,
         spaces=None,
     )
@@ -358,13 +355,27 @@ def init_single_run_wf(bold_file):
                 raw_dataset=None,
                 derivatives_dataset=deriv_dir,
                 entities=entities,
-                fieldmap_id=fmapid,
+                fieldmap_id=None,
                 allow_multiple=False,
                 spaces=spaces,
             ),
         )
 
     check_output_spaces(functional_cache)
+
+    # fMRIPrep's fieldmap, if it corrected the run's distortions with one
+    fieldmap = _find_fieldmap(
+        functional_cache['boldref2fmap'],
+        subject=entities['subject'],
+        session=entities.get('session'),
+    )
+    fmapid = fieldmap['id'] if fieldmap else None
+    if fieldmap:
+        functional_cache['fmap_coeff'] = fieldmap['coeffs']
+        config.loggers.workflow.info(
+            f'Distortions will be corrected with fMRIPrep fieldmap {fmapid} '
+            'when resampling to anatomical and standard spaces.'
+        )
 
     config.loggers.workflow.info(
         (
@@ -407,9 +418,7 @@ def init_single_run_wf(bold_file):
                 'boldref',
                 'boldref2anat_xfm',
                 # field map
-                'fmap_ref',
                 'fmap_coeff',
-                'fmap_id',
                 # anatomical data
                 'anat_preproc',
                 'anat_mask',
@@ -423,6 +432,8 @@ def init_single_run_wf(bold_file):
     inputnode.inputs.confounds = functional_cache['bold_confounds']
     inputnode.inputs.hmc = functional_cache['bold_hmc']
     inputnode.inputs.boldref2fmap = functional_cache['boldref2fmap']
+    if fieldmap:
+        inputnode.inputs.fmap_coeff = fieldmap['coeffs']
     inputnode.inputs.bold_mask = functional_cache['bold_mask_native']
     inputnode.inputs.boldref = functional_cache['bold_boldref']
     inputnode.inputs.boldref2anat_xfm = functional_cache['boldref2anat']
@@ -430,18 +441,26 @@ def init_single_run_wf(bold_file):
     inputnode.inputs.anat_mask = functional_cache['anat_mask']
     inputnode.inputs.mni2009c2anat_xfm = functional_cache['mni2009c2anat_xfm']
 
-    def _init_resample_wf(name, *, motion_correct, target, fieldmap=False):
+    def _init_resample_wf(name, *, motion_correct, target, intensity=False):
         """Resample a series from the run's native or boldref space to a target space.
 
         ``motion_correct`` applies the head-motion transforms, for series that have not
         been motion corrected yet. ``target`` is ``'boldref'``, ``'anat'`` or ``'std'``;
         for ``'std'``, the caller connects the template iterator's outputs.
+
+        Resampling to ``'anat'`` and ``'std'`` also corrects distortions with fMRIPrep's
+        fieldmap, if it used one, because fMRIPrep registered its distortion-corrected
+        BOLD reference to the anatomical image. Resampling to ``'boldref'`` does not,
+        so the magnitude and phase stay aligned with each other in the distorted space.
+        Only ``intensity`` series (magnitude-like, not phase-derived) are modulated by
+        the Jacobian of the distortion, and only when fMRIPrep would have done so.
         """
+        sdc = bool(fmapid) and target in ('anat', 'std')
         resample_wf = init_bold_volumetric_resample_wf(
             metadata=bold_metadata,
             mem_gb=mem_gb,
-            jacobian=fieldmap and 'fmap-jacobian' not in config.workflow.ignore,
-            fieldmap_id=fmapid if fieldmap else None,
+            jacobian=sdc and intensity and fieldmap['jacobian'],
+            fieldmap_id=fmapid if sdc else None,
             omp_nthreads=omp_nthreads,
             name=name,
         )
@@ -449,10 +468,9 @@ def init_single_run_wf(bold_file):
         if motion_correct:
             connections.append(('hmc', 'inputnode.motion_xfm'))
 
-        if fieldmap and fmapid:
+        if sdc:
             connections += [
                 ('boldref2fmap', 'inputnode.run2fmap_xfm'),
-                ('fmap_ref', 'inputnode.fmap_ref'),
                 ('fmap_coeff', 'inputnode.fmap_coeff'),
             ]
 
@@ -652,7 +670,6 @@ def init_single_run_wf(bold_file):
             'mag_boldref_wf',
             motion_correct=True,
             target='boldref',
-            fieldmap=True,
         )
         workflow.connect([(stc_buffer, mag_boldref_wf, [('bold_file', 'inputnode.bold_file')])])
 
@@ -913,6 +930,9 @@ def init_single_run_wf(bold_file):
         raw_sources.append('bold_magnitude_raw')
 
     def _sidecar(derivative, *transform_keys):
+        if fmapid and 'boldref2anat' in transform_keys:
+            transform_keys = (*transform_keys, 'boldref2fmap', 'fmap_coeff')
+
         return {
             **derivative_sidecars[derivative],
             **sidecar_base,
@@ -964,6 +984,7 @@ def init_single_run_wf(bold_file):
                 f'{native_derivative}_anat_wf',
                 motion_correct=True,
                 target='anat',
+                intensity=derivative_metadata[native_derivative]['part'] == 'mag',
             )
             workflow.connect([
                 (native_buffer, native_anat_wf, [(native_derivative, 'inputnode.bold_file')]),
@@ -989,6 +1010,7 @@ def init_single_run_wf(bold_file):
                 f'{boldref_derivative}_anat_wf',
                 motion_correct=False,
                 target='anat',
+                intensity=derivative_metadata[boldref_derivative]['part'] == 'mag',
             )
             workflow.connect([
                 (boldref_buffer, boldref_anat_wf, [(boldref_derivative, 'inputnode.bold_file')]),
@@ -1027,6 +1049,7 @@ def init_single_run_wf(bold_file):
                 f'{derivative}_std_wf',
                 motion_correct=motion_correct,
                 target='std',
+                intensity=derivative_metadata[derivative]['part'] == 'mag',
             )
             workflow.connect([
                 (template_iterator_wf, deriv_std_wf, [
@@ -1078,6 +1101,8 @@ def init_single_run_wf(bold_file):
     workflow.__desc__ = _run_description(
         denoise_method=config.workflow.thermal_denoise_method,
         slice_timing=run_stc,
+        fieldmap=fmapid,
+        jacobian=bool(fieldmap and fieldmap['jacobian']),
         multiecho=multiecho,
         # The phase is always unwrapped, as the confounds are computed from it;
         # --unwrap only controls whether the unwrapped phase is written out.
@@ -1103,6 +1128,65 @@ def init_single_run_wf(bold_file):
     return workflow
 
 
+def _find_fieldmap(boldref2fmap, subject, session):
+    """Find the fieldmap that *fMRIPrep* used to correct a run's distortions.
+
+    *fMRIPrep* writes a transform from the run's BOLD reference to the fieldmap
+    (``from-boldref_to-<fmapid>``) only for runs it corrected with that fieldmap,
+    so the transform names the fieldmap to collect from the derivatives.
+
+    Returns ``None`` if the run was not corrected (or ``--ignore fieldmaps`` is set),
+    and otherwise a dictionary with the fieldmap's ID, its B-spline coefficients,
+    and whether *fMRIPrep* would modulate the corrected magnitude by the Jacobian
+    of the distortion (by default, only for PEPOLAR fieldmaps).
+    """
+    import re
+
+    from bids.layout import parse_file_entities
+    from bids.utils import listify
+    from fmriprep.utils.bids import collect_fmap_derivatives
+    from sdcflows.fieldmaps import EstimatorType
+    from sdcflows.utils.wrangler import find_estimators
+
+    if not boldref2fmap or 'fieldmaps' in config.workflow.ignore:
+        return None
+
+    fmapid = parse_file_entities(boldref2fmap)['to']
+    derivatives = list(config.execution.derivatives.values())
+    # Look for the fieldmap in the run's session first, then at the subject level
+    found = {}
+    for fmap_session in dict.fromkeys([session, None]):
+        found = collect_fmap_derivatives(derivatives, subject, fmap_session).get(fmapid, {})
+        if found.get('coeffs'):
+            break
+
+    if not found.get('coeffs'):
+        raise ValueError(
+            f'fMRIPrep corrected the distortions of the run with fieldmap {fmapid} '
+            f'({boldref2fmap}), but its B-spline coefficients '
+            f'(sub-{subject}_*fmapid-{fmapid}_desc-coeff_fieldmap.nii.gz) were not found '
+            'in the derivatives. Use --ignore fieldmaps to skip distortion correction.'
+        )
+
+    # fMRIPrep's default: modulate by the Jacobian only for PEPOLAR fieldmaps
+    jacobian = False
+    if 'fmap-jacobian' not in config.workflow.ignore:
+        estimators = find_estimators(
+            layout=config.execution.layout,
+            subject=subject,
+            sessions=[session] if session else None,
+            fmapless=False,
+        )
+        # fMRIPrep names the fieldmap after the estimator's ID, without non-alphanumerics
+        jacobian = any(
+            re.sub(r'[^a-zA-Z0-9]', '', est.bids_id) == fmapid
+            and est.method == EstimatorType.PEPOLAR
+            for est in estimators
+        )
+
+    return {'id': fmapid, 'coeffs': listify(found['coeffs']), 'jacobian': jacobian}
+
+
 def _oxford_join(items):
     """Join items as an English list, with a serial (Oxford) comma.
 
@@ -1120,7 +1204,16 @@ def _oxford_join(items):
     return f'{", ".join(items[:-1])}, and {items[-1]}'
 
 
-def _run_description(denoise_method, slice_timing, multiecho, unwrap, laynii, spaces):
+def _run_description(
+    denoise_method,
+    slice_timing,
+    multiecho,
+    unwrap,
+    laynii,
+    spaces,
+    fieldmap=None,
+    jacobian=False,
+):
     """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
     >>> text = _run_description(None, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
@@ -1130,6 +1223,11 @@ def _run_description(denoise_method, slice_timing, multiecho, unwrap, laynii, sp
     True
     >>> len(text.strip().split('\\n\\n'))
     5
+    >>> 'fieldmap' in text
+    False
+    >>> sdc = _run_description(None, False, False, True, ['jolt'], ['T1w'], 'auto00000')
+    >>> 'fieldmap auto00000' in sdc and 'Jacobian' in sdc
+    True
     """
     paragraphs = []
 
@@ -1184,10 +1282,25 @@ back to magnitude and phase.""")
         )
 
     if spaces:
-        paragraphs.append(f"""\
+        resampling = f"""\
 The derivatives were resampled to {_oxford_join(spaces)} in a single interpolation step,
 using the head-motion, coregistration, and spatial normalization transforms
-estimated by *fMRIPrep* [@fmriprep1; @fmriprep2].""")
+estimated by *fMRIPrep* [@fmriprep1; @fmriprep2]."""
+        if fieldmap:
+            resampling += f"""
+Outside of the BOLD reference space, this step also corrected susceptibility distortions
+with the fieldmap {fieldmap} estimated by *fMRIPrep*, as the BOLD reference
+that *fMRIPrep* registered to the anatomical image had been corrected with it.
+The phase-derived maps were not modulated by the Jacobian of the distortion,
+as they do not measure signal intensity"""
+            if jacobian:
+                resampling += '; the magnitude-derived series were.'
+            else:
+                resampling += (
+                    ', and neither were the magnitude-derived series, following *fMRIPrep*.'
+                )
+
+        paragraphs.append(resampling)
 
     return '\n' + '\n\n'.join(paragraphs) + '\n\n'
 

@@ -131,3 +131,122 @@ def test_init_single_run_wf_requires_phase(tmp_path):
 
         with pytest.raises(ValueError, match='No phase data found'):
             init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
+
+
+def _write_fieldmap(deriv_dir, coeffs=True):
+    """Add an fMRIPrep fieldmap that was applied to the skeleton's run."""
+    import shutil
+
+    func_dir = deriv_dir / 'sub-01' / 'func'
+    fmap_dir = deriv_dir / 'sub-01' / 'fmap'
+    fmap_dir.mkdir()
+    (func_dir / 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt').write_text('')
+    mask = func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz'
+    descs = ['preproc', 'magnitude', *(['coeff'] if coeffs else [])]
+    for desc in descs:
+        shutil.copy(mask, fmap_dir / f'sub-01_fmapid-auto00000_desc-{desc}_fieldmap.nii.gz')
+
+
+def _resampling_nodes(run_wf, name):
+    """The nodes of one of the run's resampling workflows."""
+    return set(run_wf.get_node(name).list_node_names())
+
+
+def test_init_single_run_wf_fieldmap():
+    """fMRIPrep's fieldmap corrects distortions outside of the BOLD reference space only."""
+    with mock_config():
+        _write_fieldmap(config.execution.derivatives['fmriprep'])
+        _reset_layout()
+
+        bold_file = str(
+            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
+        )
+        run_wf = init_single_run_wf(bold_file)
+
+        # Distortion correction for the derivatives in T1w and standard spaces,
+        # but without the Jacobian: the phase-derived maps are not intensities
+        for name in ('jolt_anat_wf', 'jolt_std_wf'):
+            nodes = _resampling_nodes(run_wf, name)
+            assert 'fmap_recon' in nodes, name
+            assert 'fmap_grad' not in nodes, name
+
+        # None in the BOLD reference space, where the magnitude and phase must stay aligned
+        for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'jolt_boldref_wf'):
+            assert 'fmap_recon' not in _resampling_nodes(run_wf, name), name
+
+        assert 'fieldmap auto00000' in run_wf.__desc__
+
+
+def test_init_single_run_wf_fieldmap_jacobian(monkeypatch):
+    """Only magnitude-derived series are modulated by the Jacobian, as fMRIPrep would."""
+    from fmripost_phase.workflows import base
+
+    monkeypatch.setattr(
+        base,
+        '_find_fieldmap',
+        lambda *args, **kwargs: {'id': 'auto00000', 'coeffs': ['coeff.nii.gz'], 'jacobian': True},
+    )
+    with mock_config():
+        config.workflow.regression_method = 'odr'
+        bold_file = str(
+            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
+        )
+        run_wf = init_single_run_wf(bold_file)
+
+        assert 'fmap_grad' in _resampling_nodes(run_wf, 'phaseDenoised_anat_wf')
+        assert 'fmap_grad' not in _resampling_nodes(run_wf, 'jolt_anat_wf')
+        # The magnitude in the BOLD reference space is not corrected, to match the phase
+        assert 'fmap_recon' not in _resampling_nodes(run_wf, 'mag_boldref_wf')
+
+
+def test_init_single_run_wf_ignore_fieldmaps():
+    """--ignore fieldmaps skips distortion correction."""
+    with mock_config():
+        _write_fieldmap(config.execution.derivatives['fmriprep'])
+        config.workflow.ignore = ['fieldmaps']
+        _reset_layout()
+
+        bold_file = str(
+            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
+        )
+        run_wf = init_single_run_wf(bold_file)
+        assert 'fmap_recon' not in _resampling_nodes(run_wf, 'jolt_anat_wf')
+
+
+def test_init_single_run_wf_fieldmap_missing():
+    """A fieldmap that fMRIPrep applied must be found, or distortions would be left in."""
+    with mock_config():
+        _write_fieldmap(config.execution.derivatives['fmriprep'], coeffs=False)
+        _reset_layout()
+
+        bold_file = str(
+            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
+        )
+        with pytest.raises(ValueError, match='--ignore fieldmaps'):
+            init_single_run_wf(bold_file)
+
+
+@pytest.mark.parametrize(('method', 'jacobian'), [('PEPOLAR', True), ('PHASEDIFF', False)])
+def test_find_fieldmap_jacobian(monkeypatch, method, jacobian):
+    """As in fMRIPrep, the Jacobian is only used by default for PEPOLAR fieldmaps."""
+    from types import SimpleNamespace
+
+    from sdcflows.fieldmaps import EstimatorType
+    from sdcflows.utils import wrangler
+
+    from fmripost_phase.workflows.base import _find_fieldmap
+
+    estimator = SimpleNamespace(bids_id='auto_00000', method=getattr(EstimatorType, method))
+    monkeypatch.setattr(wrangler, 'find_estimators', lambda **kwargs: [estimator])
+    with mock_config():
+        deriv_dir = config.execution.derivatives['fmriprep']
+        _write_fieldmap(deriv_dir)
+        xfm = 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt'
+        boldref2fmap = str(deriv_dir / 'sub-01' / 'func' / xfm)
+        fieldmap = _find_fieldmap(boldref2fmap, subject='01', session=None)
+        assert fieldmap['id'] == 'auto00000'
+        assert fieldmap['coeffs'][0].endswith('_desc-coeff_fieldmap.nii.gz')
+        assert fieldmap['jacobian'] is jacobian
+
+        config.workflow.ignore = ['fmap-jacobian']
+        assert _find_fieldmap(boldref2fmap, subject='01', session=None)['jacobian'] is False

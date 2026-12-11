@@ -34,7 +34,8 @@ The fMRIPrep derivatives should include images and transforms needed to process 
 including::
 
     - Motion correction transforms
-    - BOLD reference-to-fieldmap transform
+    - BOLD reference-to-fieldmap transform and the fieldmap's B-spline coefficients,
+      if fMRIPrep corrected susceptibility distortions with a fieldmap
     - The BOLD-to-anatomical transform
     - Anatomical-to-standard space transforms, as requested
     - Brain mask in BOLD reference space
@@ -86,6 +87,35 @@ Resampling to BOLD Reference Space
 **********************************
 
 fMRIPost-Phase will resample the magnitude and phase data to the BOLD reference space.
+
+
+******************************
+Susceptibility Distortions
+******************************
+
+fMRIPost-Phase does not estimate fieldmaps.
+If fMRIPrep corrected a run's susceptibility distortions with a fieldmap,
+fMRIPost-Phase applies the same fieldmap when it resamples the derivatives to the
+anatomical (``T1w``) and standard spaces, in the same interpolation step as the other
+transforms.
+This is needed because fMRIPrep registered its distortion-corrected BOLD reference to
+the anatomical image, so the BOLD-to-anatomical transform only lines up with the
+anatomy once the distortions are removed.
+fMRIPost-Phase finds the fieldmap through the run's BOLD reference-to-fieldmap transform
+(``from-boldref_to-<fmapid>``), and stops with an error if fMRIPrep's fieldmap files
+are missing.
+
+Data in the BOLD reference space are not corrected,
+so the magnitude and phase stay aligned with each other,
+and HighCor, phase regression, and the confounds are computed in that (distorted) space.
+
+The phase-derived maps (jolt, jump, and Laplacian) are never modulated by the Jacobian
+of the distortion, as they do not measure signal intensity.
+Magnitude-derived series (from phase regression) are modulated by it only when
+fMRIPrep would have been, by default for PEPOLAR fieldmaps.
+
+Use ``--ignore fieldmaps`` to skip distortion correction,
+and ``--ignore fmap-jacobian`` to skip the Jacobian modulation.
 
 
 *********
