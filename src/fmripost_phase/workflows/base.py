@@ -731,14 +731,13 @@ def init_single_run_wf(bold_file):
     # Estimate respiration from the phase, slice by slice. This needs the slice times,
     # and is meant for multiband data, whose many slice groups per TR sample breathing
     # well above the TR's Nyquist rate.
-    respiration = _run_respiration(bold_metadata)
-    if 'respiration' in config.workflow.ignore:
-        respiration = False
-    elif not respiration:
-        config.loggers.workflow.info(
-            'Respiration will not be estimated from the phase data, '
-            'as it needs multiband data with SliceTiming.'
+    respiration = bool(config.workflow.respiration)
+    if respiration and not _run_respiration(bold_metadata):
+        config.loggers.workflow.warning(
+            f'--respiration was requested, but respiration will not be estimated from the '
+            f'phase data of {bold_file}, as it needs multiband data with SliceTiming.'
         )
+        respiration = False
 
     # Compute confounds, including HighCor
     bold_confounds_wf = init_bold_confs_wf(
@@ -1128,66 +1127,85 @@ def init_single_run_wf(bold_file):
     return workflow
 
 
+def _oxford_join(items):
+    """Join items as an English list, with a serial (Oxford) comma.
+
+    >>> _oxford_join(['a'])
+    'a'
+    >>> _oxford_join(['a', 'b'])
+    'a and b'
+    >>> _oxford_join(['a', 'b', 'c'])
+    'a, b, and c'
+    """
+    items = list(items)
+    if len(items) < 3:
+        return ' and '.join(items)
+
+    return f'{", ".join(items[:-1])}, and {items[-1]}'
+
+
 def _run_description(denoise_method, has_norf, slice_timing, multiecho, unwrap, laynii, spaces):
-    """Methods boilerplate for the postprocessing of one run.
+    """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
     >>> text = _run_description(None, False, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
     >>> 'ROMEO' in text and 'LayNii' in text and 'NORDIC' not in text
     True
+    >>> len(text.strip().split('\\n\\n'))
+    4
     """
-    text = """
-The raw phase data were rescaled to radians.
-"""
+    paragraphs = []
+
+    # Preparation of the phase (and magnitude) data
+    prep = 'The raw phase data were rescaled to radians.'
     if denoise_method == 'nordic':
         noise = ''
         if has_norf:
             noise = ', with the noise level estimated from the no-RF (noise) volumes'
 
-        text += f"""\
-The complex-valued magnitude and phase data were denoised with NORDIC
-[@moeller2021noise; @vizioli2021lowering]{noise}.
-"""
+        prep += f"""
+The complex-valued magnitude and phase data were then denoised with NORDIC
+[@moeller2021noise; @vizioli2021lowering]{noise}."""
     elif denoise_method == 'mppca':
-        text += """\
-The complex-valued magnitude and phase data were denoised with MP-PCA
-[*dwidenoise*, @tournier2019mrtrix3; @cordero2019complex].
-"""
+        prep += """
+The complex-valued magnitude and phase data were then denoised with MP-PCA
+[*dwidenoise*, @tournier2019mrtrix3; @cordero2019complex]."""
 
     if slice_timing:
-        text += """\
-The magnitude data were slice-time corrected with *3dTshift* from AFNI [@afni].
-"""
+        prep += """
+The magnitude data were slice-time corrected with *3dTshift* from AFNI [@afni]."""
+
+    paragraphs.append(prep)
 
     if unwrap:
         if multiecho:
-            text += """\
-The phase data of all echoes were unwrapped jointly with *warpkit*, which uses ROMEO [@romeo].
-"""
+            paragraphs.append(
+                'The phase data of all echoes were unwrapped jointly with *warpkit*, '
+                'which uses ROMEO [@romeo].'
+            )
         else:
-            text += """\
-The phase data were unwrapped in space with ROMEO [@romeo], guided by the magnitude data.
-"""
+            paragraphs.append(
+                'The phase data were unwrapped in space with ROMEO [@romeo], '
+                'guided by the magnitude data.'
+            )
 
     if laynii:
         names = {
-            'jolt': 'phase jolt (the L1 norm of the second spatial derivatives of the phase)',
-            'jump': 'phase jump (the L1 norm of the first spatial derivatives of the phase)',
-            'laplacian': 'spatial Laplacian of the phase (from circular differences)',
+            'jolt': 'the phase jolt (the L1 norm of the second spatial derivatives of the phase)',
+            'jump': 'the phase jump (the L1 norm of the first spatial derivatives of the phase)',
+            'laplacian': 'the spatial Laplacian of the phase (from circular differences)',
         }
-        listed = '; '.join(names[d] for d in laynii)
-        text += f"""\
-From the wrapped phase, the following were computed with LayNii [@laynii]: {listed}.
-"""
+        paragraphs.append(
+            'From the wrapped phase, LayNii [@laynii] was used to compute '
+            f'{_oxford_join(names[d] for d in laynii)}.'
+        )
 
     if spaces:
-        listed = spaces[0] if len(spaces) == 1 else f'{", ".join(spaces[:-1])} and {spaces[-1]}'
-        text += f"""\
-The derivatives were resampled to {listed} in a single interpolation step,
-using the head-motion, coregistration and spatial normalization transforms
-estimated by *fMRIPrep* [@fmriprep1; @fmriprep2].
-"""
+        paragraphs.append(f"""\
+The derivatives were resampled to {_oxford_join(spaces)} in a single interpolation step,
+using the head-motion, coregistration, and spatial normalization transforms
+estimated by *fMRIPrep* [@fmriprep1; @fmriprep2].""")
 
-    return text
+    return '\n' + '\n\n'.join(paragraphs) + '\n\n'
 
 
 def _prefix(subid):

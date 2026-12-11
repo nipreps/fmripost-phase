@@ -74,29 +74,30 @@ def init_bold_confs_wf(
 
     workflow = Workflow(name=name)
     workflow.__desc__ = """\
-Confounding time series were calculated from the phase data in BOLD reference space.
-HighCor components [the phase analog of *tCompCor*, @compcor] were extracted from the
-voxels with the highest temporal variance of the phase within the brain mask (the top
-2%), after high-pass filtering with a discrete cosine basis and the removal of
-non-steady-state volumes.
+HighCor confounds [@highcor] were calculated from the phase data in BOLD reference space.
+The voxels with the highest temporal variance of the phase within the brain mask (the top
+2%) were selected, and principal components of their time series were extracted, as in
+*tCompCor* [@compcor], after high-pass filtering with a discrete cosine basis and the
+removal of non-steady-state volumes.
 The mean phase within the same voxels was also extracted.
+
 """
     if respiration:
         workflow.__desc__ += """\
 The respiratory waveform was estimated from the unrealigned phase data, slice by slice,
 following the approach validated against respiration belts in the fMRI-phase-sandbox
-(see the *fMRIPost-Phase* documentation) and related to PREPAIR [@prepair].
+(see the *fMRIPost-Phase* documentation), which is related to PREPAIR [@prepair].
 The temporal change of the phase relative to a complex moving average over 21 volumes
-was converted to a change of the magnetic field and high-pass filtered at 0.08 Hz,
-and a rank-one model, with one spatial
-pattern and one waveform sampled at the acquisition time of each slice group, was
-fitted by alternating least squares.
+was converted to a change of the magnetic field and high-pass filtered at 0.08 Hz.
+A rank-one model, with one spatial pattern and one waveform sampled at the acquisition
+time of each slice group, was then fitted by alternating least squares.
 Sampling the waveform at the slice-group times, rather than once per volume, avoids
 aliasing when the breathing rate approaches the Nyquist rate of the repetition time.
-The waveform's reliability was assessed without a belt from the correlation between
-waveforms fitted separately to the two halves of the brain.
+The waveform's reliability was assessed without a respiration belt, from the correlation
+between waveforms fitted separately to the two halves of the brain.
 The waveform, averaged over the acquisition of each volume, and its respiration
 variation [the standard deviation in a 6 s window, @rv] were added to the confounds.
+
 """
 
     inputnode = pe.Node(

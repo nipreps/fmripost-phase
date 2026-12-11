@@ -589,6 +589,8 @@ class workflow(_Config):
     """Calculate and output phase jump file."""
     laplacian = None
     """Calculate and output phase Laplacian file."""
+    respiration = None
+    """Estimate the respiratory waveform from the phase data (multiband data only)."""
     thermal_denoise_method = None
     """Apply NORDIC or MP-PCA denoising to the BOLD data to remove thermal noise."""
     regression_method = None

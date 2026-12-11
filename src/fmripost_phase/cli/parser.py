@@ -223,6 +223,17 @@ def _build_parser(**kwargs):
         help='Calculate and output phase Laplacian file.',
     )
     g_phase.add_argument(
+        '--respiration',
+        dest='respiration',
+        action='store_true',
+        default=False,
+        help=(
+            'Estimate the respiratory waveform from the phase data, slice by slice, '
+            'and add it to the confounds. '
+            'This needs multiband data with SliceTiming in the BOLD metadata.'
+        ),
+    )
+    g_phase.add_argument(
         '--regression-method',
         action='store',
         choices=['odr'],
@@ -418,13 +429,10 @@ def _build_parser(**kwargs):
             'slicetiming',
             'fmap-jacobian',
             'norf',
-            'respiration',
         ],
         help=(
             'Ignore selected aspects of the input dataset to disable corresponding '
-            'parts of the resampling workflow (a space delimited list). '
-            '"respiration" skips the estimation of the respiratory waveform from the '
-            'phase data, which otherwise runs for multiband data with SliceTiming.'
+            'parts of the resampling workflow (a space delimited list)'
         ),
     )
     g_conf.add_argument(

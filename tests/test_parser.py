@@ -62,6 +62,11 @@ def test_bids_filter_file_lists(tmp_path):
     assert filters['session'][1] is Query.NONE
 
 
+def test_respiration_is_opt_in(tmp_path):
+    assert _parse(tmp_path).respiration is False
+    assert _parse(tmp_path, '--respiration').respiration is True
+
+
 @pytest.mark.parametrize(('value', 'expected'), [('0', 0), ('4', 4)])
 def test_dummy_scans(tmp_path, value, expected):
     assert _parse(tmp_path, '--dummy-scans', value).dummy_scans == expected

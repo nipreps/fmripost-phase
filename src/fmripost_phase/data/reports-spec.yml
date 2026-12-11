@@ -33,29 +33,29 @@ sections:
       below 0.95 (dotted line), the waveform is unreliable. The spectral peak fraction is
       low when breathing is irregular, so that the breathing rate is uncertain. The title
       says whether the run passed the reliability checks (split-half |r| of at least 0.95
-      and a one-signed spatial pattern). This figure is only produced for multiband data
-      with SliceTiming.
+      and a one-signed spatial pattern). This figure is only produced with --respiration,
+      for multiband data with SliceTiming.
   - bids: {datatype: figures, desc: unwrappedCarpetplot, suffix: bold}
     subtitle: Unwrapped phase
-    caption: Carpet plot of the phase after unwrapping with ROMEO. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+    caption: Carpet plot of the phase after unwrapping with ROMEO. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: joltCarpetplot, suffix: bold}
     subtitle: Phase jolt
     caption: Carpet plot of the phase jolt, the L1 norm of the second spatial derivatives
-      of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+      of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: jumpCarpetplot, suffix: bold}
     subtitle: Phase jump
     caption: Carpet plot of the phase jump, the L1 norm of the first spatial derivatives of
-      the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+      the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: laplacianCarpetplot, suffix: bold}
     subtitle: Phase Laplacian
-    caption: Carpet plot of the spatial Laplacian of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+    caption: Carpet plot of the spatial Laplacian of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: phaseDenoisedCarpetplot, suffix: bold}
     subtitle: Phase-denoised magnitude
-    caption: Carpet plot of the magnitude data after regression of the phase data. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+    caption: Carpet plot of the magnitude data after regression of the phase data. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: phaseNoiseCarpetplot, suffix: bold}
     subtitle: Phase-derived noise
     caption: Carpet plot of the phase-derived noise removed from the magnitude data.
-      Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+      Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
 - name: About
   nested: true
   reportlets:
