@@ -19,19 +19,18 @@ or `Singularity <https://www.nipreps.org/apps/singularity/>`__ subsections.
 
 External Dependencies
 ---------------------
-*fMRIPost-Phase* is written using Python 3.8 (or above), and is based on
+*fMRIPost-Phase* is written using Python 3.13 (or above), and is based on
 nipype_.
 
 *fMRIPost-Phase* requires some other neuroimaging software tools that are
 not handled by the Python's packaging system (Pypi):
 
-- FSL_ (version 6.0.7.7)
-- ANTs_ (version 2.5.1)
-- AFNI_ (version 24.0.05)
-- `C3D <https://sourceforge.net/projects/c3d/>`_ (version 1.4.0)
-- FreeSurfer_ (version 7.3.2)
-- `bids-validator <https://github.com/bids-standard/bids-validator>`_ (version 1.14.0)
-- `connectome-workbench <https://www.humanconnectome.org/software/connectome-workbench>`_ (version 1.5.0)
+- ANTs_ (version 2.6)
+- AFNI_ (``3dTshift``, for slice-timing correction)
+- `ROMEO <https://github.com/korbinian90/ROMEO>`_ (version 3.2.8)
+- `LayNii <https://github.com/layerfMRI/LAYNII>`_ (version 2.10.0)
+- `svht_denoise <https://github.com/PennLINC/svht_denoise>`_ (for ``--thermal-denoise-method svht``)
+- `bids-validator <https://github.com/bids-standard/bids-validator>`_ (version 1.14.10)
 
 Not running on a local machine? - Data transfer
 ===============================================

@@ -69,15 +69,6 @@ RUN mkdir -p /opt/afni-latest \
     # Keep only what we use
     && find /opt/afni-latest -type f -not -name "3dTshift" -delete
 
-# Connectome Workbench 1.5.0
-FROM downloader AS workbench
-RUN mkdir /opt/workbench && \
-    curl -sSLO https://www.humanconnectome.org/storage/app/media/workbench/workbench-linux64-v1.5.0.zip && \
-    unzip workbench-linux64-v1.5.0.zip -d /opt && \
-    rm workbench-linux64-v1.5.0.zip && \
-    rm -rf /opt/workbench/libs_linux64_software_opengl /opt/workbench/plugins_linux64 && \
-    strip --remove-section=.note.ABI-tag /opt/workbench/libs_linux64/libQt5Core.so.5
-
 # ROMEO (phase unwrapping), compiled with its own Julia runtime
 FROM downloader AS romeo
 ARG ROMEO_VERSION=3.2.8
@@ -132,12 +123,6 @@ RUN python fetch_templates.py
 # Micromamba
 FROM downloader AS micromamba
 
-# Install a C compiler to build extensions when needed.
-# traits<6.4 wheels are not available for Python 3.11+, but build easily.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends build-essential && \
-    apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
 WORKDIR /
 # Bump the date to current to force update micromamba
 RUN echo "2026.12.10"
@@ -166,10 +151,9 @@ ENV DEBIAN_FRONTEND="noninteractive" \
     LANG="en_US.UTF-8" \
     LC_ALL="en_US.UTF-8"
 
-# Some baseline tools; bc is needed for FreeSurfer, so don't drop it
+# Some baseline tools; git, gcc and libc-dev are needed to pip install the wheel's dependencies
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-                    bc \
                     ca-certificates \
                     curl \
                     gcc \
@@ -177,8 +161,7 @@ RUN apt-get update && \
                     gnupg \
                     libc-dev \
                     lsb-release \
-                    netbase \
-                    xvfb && \
+                    netbase && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Configure PPAs for libpng12 and libxp6
@@ -203,7 +186,6 @@ RUN apt-get update -qq \
            netpbm \
            tcsh \
            xfonts-base \
-           xvfb \
     && curl -sSL --retry 5 -o /tmp/multiarch.deb http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/multiarch-support_2.27-3ubuntu1.5_amd64.deb \
     && dpkg -i /tmp/multiarch.deb \
     && rm /tmp/multiarch.deb \
@@ -217,7 +199,6 @@ RUN apt-get update -qq \
 
 # Install files from stages
 COPY --from=afni /opt/afni-latest /opt/afni-latest
-COPY --from=workbench /opt/workbench /opt/workbench
 COPY --from=romeo /opt/romeo /opt/romeo
 COPY --from=laynii /opt/laynii /opt/laynii
 COPY --from=svht /opt/svht_denoise /opt/svht_denoise
@@ -230,10 +211,6 @@ ENV PATH="/opt/romeo/bin:/opt/laynii:/opt/svht_denoise:$PATH"
 ENV PATH="/opt/afni-latest:$PATH" \
     AFNI_IMSAVE_WARNINGS="NO" \
     AFNI_PLUGINPATH="/opt/afni-latest"
-
-# Workbench config
-ENV PATH="/opt/workbench/bin_linux64:$PATH" \
-    LD_LIBRARY_PATH="/opt/workbench/lib_linux64:$LD_LIBRARY_PATH"
 
 # Create a shared $HOME directory
 RUN useradd -m -s /bin/bash -G users fmripost_phase
@@ -255,17 +232,9 @@ ENV PATH="/opt/conda/envs/fmripost_phase/bin:$PATH" \
 COPY --link --from=templates /templateflow /home/fmripost_phase/.cache/templateflow
 RUN chmod -R go=u $HOME/.cache/templateflow
 
-# FSL environment
 ENV LANG="C.UTF-8" \
     LC_ALL="C.UTF-8" \
-    PYTHONNOUSERSITE=1 \
-    FSLDIR="/opt/conda/envs/fmripost_phase" \
-    FSLOUTPUTTYPE="NIFTI_GZ" \
-    FSLMULTIFILEQUIT="TRUE" \
-    FSLLOCKDIR="" \
-    FSLMACHINELIST="" \
-    FSLREMOTECALL="" \
-    FSLGECUDAQ="cuda.q"
+    PYTHONNOUSERSITE=1
 
 # Unless otherwise specified each process should only use one thread - nipype
 # will handle parallelization
