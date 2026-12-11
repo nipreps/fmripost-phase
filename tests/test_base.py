@@ -36,11 +36,48 @@ from fmripost_phase.workflows.base import (
     init_single_run_wf,
 )
 
+RUN_WF = 'sub_01_wf.single_run_task_rest_part_mag_wf'
+
+
+@pytest.fixture
+def phase_config(monkeypatch):
+    """The mock configuration, with the settings tests change restored afterwards."""
+    with mock_config():
+        for name in (
+            'force',
+            'ignore',
+            'err_on_warn',
+            'slice_time_ref',
+            'regression_method',
+            'respiration',
+            'retroicor',
+            'unwrap_phase',
+            'gift_dimensionality',
+            'cifti_output',
+            'dummy_scans',
+        ):
+            monkeypatch.setattr(config.workflow, name, getattr(config.workflow, name))
+
+        yield config
+
 
 def _reset_layout():
     config.execution.bids_database_dir = None
     config.execution._layout = None
     config.execution.init()
+
+
+def _bold_file():
+    return str(
+        config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
+    )
+
+
+def _set_metadata(**metadata):
+    """Add metadata to the raw magnitude of the mock run."""
+    sidecar = config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.json'
+    sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), **metadata}))
+    _reset_layout()
 
 
 def _write_multi_echo_raw(raw_dir, echoes=(1, 2, 3), parts=('mag', 'phase')):
@@ -62,78 +99,7 @@ def _write_multi_echo_raw(raw_dir, echoes=(1, 2, 3), parts=('mag', 'phase')):
     return func_dir
 
 
-def test_init_fmripost_phase_wf():
-    """Build the whole workflow from raw phase data and fMRIPrep derivatives."""
-    with mock_config():
-        workflow = init_fmripost_phase_wf()
-
-        assert workflow.get_node('sub_01_wf') is not None
-        assert workflow.get_node('sub_01_wf.ds_report_summary') is not None
-
-        run_wf = 'sub_01_wf.single_run_task_rest_part_mag_wf'
-        for node in (
-            'unwrap_phase_boldref',
-            'calc_jolt',
-            'ds_confounds',
-            'ds_jolt_anat',
-            'ds_laplacian_std',
-        ):
-            assert workflow.get_node(f'{run_wf}.{node}') is not None, node
-
-        # The unwrapped phase is used internally, but not written out (--unwrap is disabled)
-        for node in ('unwrap_phase', 'ds_unwrapped_boldref', 'ds_unwrapped_anat'):
-            assert workflow.get_node(f'{run_wf}.{node}') is None, node
-
-
-def test_collect_bold_files_multi_echo(tmp_path):
-    """Each echo of a multi-echo run is postprocessed on its own."""
-    with mock_config():
-        func_dir = _write_multi_echo_raw(tmp_path / 'raw')
-        config.execution.bids_dir = tmp_path / 'raw'
-        _reset_layout()
-
-        bold_files = collect_bold_files('01')['bold']
-        assert bold_files == [
-            str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz')
-            for echo in (1, 2, 3)
-        ]
-
-        # A filter on the echo selects one echo of each run
-        config.execution.bids_filters = {'echo': 1}
-        bold_files = collect_bold_files('01')['bold']
-        assert bold_files == [str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz')]
-
-
-def test_init_single_run_wf_multi_echo(tmp_path):
-    """An echo's run workflow uses that echo's phase and the run's fMRIPrep derivatives."""
-    with mock_config():
-        func_dir = _write_multi_echo_raw(tmp_path / 'raw')
-        config.execution.bids_dir = tmp_path / 'raw'
-        _reset_layout()
-
-        bold_file = str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
-        run_wf = init_single_run_wf(bold_file)
-
-        assert run_wf.name == 'single_run_task_rest_echo_2_part_mag_wf'
-        inputnode = run_wf.get_node('inputnode')
-        assert inputnode.inputs.phase_raw == str(
-            func_dir / 'sub-01_task-rest_echo-2_part-phase_bold.nii.gz'
-        )
-        assert inputnode.inputs.hmc.endswith('_desc-hmc_xfm.txt')
-
-
-def test_init_single_run_wf_requires_phase(tmp_path):
-    """A run without phase data cannot be postprocessed."""
-    with mock_config():
-        func_dir = _write_multi_echo_raw(tmp_path / 'raw', echoes=(1,), parts=('mag',))
-        config.execution.bids_dir = tmp_path / 'raw'
-        _reset_layout()
-
-        with pytest.raises(ValueError, match='No phase data found'):
-            init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
-
-
-def _write_fieldmap(deriv_dir, coeffs=True, raw_sources=None):
+def _write_fieldmap(deriv_dir, coeffs=True):
     """Add an fMRIPrep fieldmap that was applied to the skeleton's run."""
     import shutil
 
@@ -146,117 +112,291 @@ def _write_fieldmap(deriv_dir, coeffs=True, raw_sources=None):
     for desc in descs:
         shutil.copy(mask, fmap_dir / f'sub-01_fmapid-auto00000_desc-{desc}_fieldmap.nii.gz')
 
-    if raw_sources is not None:
-        (fmap_dir / 'sub-01_fmapid-auto00000_desc-preproc_fieldmap.json').write_text(
-            json.dumps({'RawSources': raw_sources}),
-        )
+
+def _resample(run_wf, name):
+    """The nipost resampling node of one of the run's resampling workflows."""
+    return run_wf.get_node(f'{name}.resample')
 
 
-def _resampling_nodes(run_wf, name):
-    """The nodes of one of the run's resampling workflows."""
-    return set(run_wf.get_node(name).list_node_names())
+def test_init_fmripost_phase_wf(phase_config):
+    """Build the whole workflow from raw phase data and fMRIPrep derivatives."""
+    workflow = init_fmripost_phase_wf()
+
+    assert workflow.get_node('sub_01_wf') is not None
+    assert workflow.get_node('sub_01_wf.ds_report_summary') is not None
+
+    # mock_config requests the func, T1w and MNI152NLin6Asym:res-2 spaces
+    for node in (
+        'unwrap_phase_boldref',
+        'calc_jolt',
+        'ds_confounds',
+        'jolt_carpet_wf.resample_parc',
+        'ds_jolt_func',
+        'ds_jolt_T1w',
+        'ds_laplacian_MNI152NLin6Asym_res_2',
+    ):
+        assert workflow.get_node(f'{RUN_WF}.{node}') is not None, node
+
+    # The unwrapped phase is used internally, but not written out (--unwrap)
+    for node in ('unwrap_phase', 'ds_unwrapped_func', 'ds_unwrapped_T1w'):
+        assert workflow.get_node(f'{RUN_WF}.{node}') is None, node
+
+    # The derivatives are named after the raw magnitude, as before
+    ds_jolt = workflow.get_node(f'{RUN_WF}.ds_laplacian_MNI152NLin6Asym_res_2')
+    assert ds_jolt.inputs.source_file[0].endswith('sub-01_task-rest_part-mag_bold.nii.gz')
+    assert ds_jolt.inputs.space == 'MNI152NLin6Asym'
+    assert ds_jolt.inputs.res == '2'
+    assert ds_jolt.inputs.part == 'phase'
 
 
-def test_init_single_run_wf_fieldmap():
-    """fMRIPrep's fieldmap corrects distortions outside of the BOLD reference space only."""
-    with mock_config():
-        _write_fieldmap(config.execution.derivatives['fmriprep'])
-        _reset_layout()
+def test_init_single_run_wf_resampling(phase_config):
+    """The raw magnitude and phase are resampled with nipost, in one step per space."""
+    phase_config.workflow.regression_method = 'odr'
+    run_wf = init_single_run_wf(_bold_file())
 
-        bold_file = str(
-            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
-        )
-        run_wf = init_single_run_wf(bold_file)
+    # Real and imaginary parts, and the magnitude for phase regression, in the BOLD
+    # reference space, with the head-motion transforms
+    for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'mag_boldref_wf'):
+        resample = _resample(run_wf, name)
+        assert resample.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt'), name
+        assert resample.inputs.target_ref.endswith('_desc-coreg_boldref.nii.gz'), name
 
-        # Distortion correction for the derivatives in T1w and standard spaces,
-        # but without the Jacobian: the phase-derived maps are not intensities
-        for name in ('jolt_anat_wf', 'jolt_std_wf'):
-            nodes = _resampling_nodes(run_wf, name)
-            assert 'fmap_recon' in nodes, name
-            assert 'fmap_grad' not in nodes, name
+    # Native-space derivatives are resampled from the raw grid to each space in one step
+    jolt_t1w = _resample(run_wf, 'jolt_T1w_wf')
+    assert jolt_t1w.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
+    [coreg_xfm] = jolt_t1w.inputs.coreg_xfms
+    assert coreg_xfm.endswith('_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt')
+    jolt_mni = _resample(run_wf, 'jolt_MNI152NLin6Asym_res_2_wf')
+    assert jolt_mni.inputs.anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
 
-        # None in the BOLD reference space, where the magnitude and phase must stay aligned
-        for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'jolt_boldref_wf'):
-            assert 'fmap_recon' not in _resampling_nodes(run_wf, name), name
+    # Derivatives of the BOLD reference space are resampled from there, without head motion
+    warp = _resample(run_wf, 'phaseDenoised_MNI152NLin6Asym_res_2_wf')
+    coreg_xfm, anat2std_xfm = warp.inputs.transforms
+    assert coreg_xfm.endswith('_desc-coreg_xfm.txt')
+    assert anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
+    assert warp.inputs.order == 3
+    assert warp.inputs.output_dtype == 'float32'
 
-        assert 'fieldmap auto00000' in run_wf.__desc__
+    # The sidecars list the files each derivative comes from
+    sources = run_wf.get_node('ds_jolt_MNI152NLin6Asym_res_2').inputs.meta_dict['Sources']
+    assert any('part-phase_bold' in source for source in sources)
+    assert not any('part-mag_bold' in source for source in sources)
+    assert any('to-MNI152NLin6Asym' in source for source in sources)
+    sources = run_wf.get_node('ds_phaseDenoised_func').inputs.meta_dict['Sources']
+    assert any('part-mag_bold' in source for source in sources)
+    assert not any('coreg_xfm' in source for source in sources)
 
 
-def test_init_single_run_wf_fieldmap_jacobian(monkeypatch):
-    """Only magnitude-derived series are modulated by the Jacobian, as fMRIPrep would."""
-    from fmripost_phase.workflows import base
+def test_init_single_run_wf_output_spaces(phase_config):
+    """Without output spaces, the derivatives are only used for the reports."""
+    from niworkflows.utils.spaces import SpatialReferences
 
-    monkeypatch.setattr(
-        base,
-        '_find_fieldmap',
-        lambda *args, **kwargs: {'id': 'auto00000', 'coeffs': ['coeff.nii.gz'], 'jacobian': True},
+    spaces = SpatialReferences([])
+    spaces.checkpoint()
+    phase_config.workflow.spaces = spaces
+    run_wf = init_single_run_wf(_bold_file())
+
+    assert run_wf.get_node('jolt_boldref_wf') is not None
+    assert run_wf.get_node('jolt_carpet_wf') is not None
+    assert not [name for name in run_wf.list_node_names() if name.startswith('ds_jolt')]
+
+
+def test_collect_bold_files_multi_echo(phase_config, tmp_path):
+    """Each echo of a multi-echo run is postprocessed on its own."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw')
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+
+    bold_files = collect_bold_files('01')
+    assert bold_files == [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (1, 2, 3)
+    ]
+
+    # A filter on the echo selects one echo of each run
+    config.execution.bids_filters = {'echo': 1}
+    bold_files = collect_bold_files('01')
+    assert bold_files == [str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz')]
+
+
+def test_collect_bold_files_requires_derivatives(phase_config, monkeypatch):
+    """The raw data are processed, so fMRIPrep's outputs must be given as derivatives."""
+    monkeypatch.setattr(config.execution, 'derivatives', {})
+    with pytest.raises(ValueError, match='--derivatives'):
+        collect_bold_files('01')
+
+
+def test_init_single_run_wf_multi_echo(phase_config, tmp_path):
+    """An echo's run workflow uses that echo's phase and the run's fMRIPrep derivatives."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw')
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+
+    bold_file = str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
+    run_wf = init_single_run_wf(bold_file)
+
+    assert run_wf.name == 'single_run_task_rest_echo_2_part_mag_wf'
+    inputnode = run_wf.get_node('inputnode')
+    assert inputnode.inputs.phase_raw == str(
+        func_dir / 'sub-01_task-rest_echo-2_part-phase_bold.nii.gz'
     )
-    with mock_config():
-        config.workflow.regression_method = 'odr'
-        bold_file = str(
-            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
-        )
-        run_wf = init_single_run_wf(bold_file)
-
-        assert 'fmap_grad' in _resampling_nodes(run_wf, 'phaseDenoised_anat_wf')
-        assert 'fmap_grad' not in _resampling_nodes(run_wf, 'jolt_anat_wf')
-        # The magnitude in the BOLD reference space is not corrected, to match the phase
-        assert 'fmap_recon' not in _resampling_nodes(run_wf, 'mag_boldref_wf')
+    assert _resample(run_wf, 'real_boldref_wf').inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
 
 
-def test_init_single_run_wf_ignore_fieldmaps():
-    """--ignore fieldmaps skips distortion correction."""
-    with mock_config():
-        _write_fieldmap(config.execution.derivatives['fmriprep'])
-        config.workflow.ignore = ['fieldmaps']
-        _reset_layout()
+def test_init_single_run_wf_requires_phase(phase_config, tmp_path):
+    """A run without phase data cannot be postprocessed."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw', echoes=(1,), parts=('mag',))
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
 
-        bold_file = str(
-            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
-        )
-        run_wf = init_single_run_wf(bold_file)
-        assert 'fmap_recon' not in _resampling_nodes(run_wf, 'jolt_anat_wf')
+    with pytest.raises(ValueError, match='No phase data found'):
+        init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
 
 
-def test_init_single_run_wf_fieldmap_missing():
-    """A fieldmap that fMRIPrep applied must be found, or distortions would be left in."""
-    with mock_config():
-        _write_fieldmap(config.execution.derivatives['fmriprep'], coeffs=False)
-        _reset_layout()
-
-        bold_file = str(
-            config.execution.bids_dir / 'sub-01' / 'func' / 'sub-01_task-rest_part-mag_bold.nii.gz'
-        )
-        with pytest.raises(ValueError, match='--ignore fieldmaps'):
-            init_single_run_wf(bold_file)
+def test_init_single_run_wf_missing_derivatives(phase_config):
+    """Every derivative the resampling needs must be in fMRIPrep's outputs."""
+    deriv_dir = config.execution.derivatives['fmriprep']
+    (deriv_dir / 'sub-01' / 'func' / 'sub-01_task-rest_desc-coreg_boldref.nii.gz').unlink()
+    with pytest.raises(ValueError, match='coregistration BOLD reference'):
+        init_single_run_wf(_bold_file())
 
 
 @pytest.mark.parametrize(
-    ('raw_sources', 'jacobian'),
+    ('force', 'ignore', 'jacobian'),
     [
-        (['bids:raw:sub-01/fmap/sub-01_dir-AP_epi.nii.gz', 'sub-01_dir-PA_epi.nii.gz'], True),
-        (['sub-01/fmap/sub-01_phasediff.nii.gz', 'sub-01/fmap/sub-01_magnitude1.nii.gz'], False),
-        (['sub-01/func/sub-01_task-rest_bold.nii.gz'], False),
-        (None, False),
+        (['fmap-jacobian'], [], True),
+        ([], ['fmap-jacobian'], False),
     ],
 )
-def test_find_fieldmap_jacobian(raw_sources, jacobian):
-    """As in fMRIPrep, the Jacobian is only used by default for PEPOLAR fieldmaps.
+def test_init_single_run_wf_fieldmap(phase_config, force, ignore, jacobian):
+    """fMRIPrep's fieldmap corrects distortions in every space, as in fMRIPrep.
 
-    The method is read from the fieldmap's RawSources, without the raw fieldmap files,
-    which are not needed (and may not be downloaded) to postprocess the BOLD data.
+    Only the real and imaginary parts and the magnitude are modulated by the Jacobian;
+    the phase-derived maps are not intensities.
     """
-    from fmripost_phase.workflows.base import _find_fieldmap
+    _write_fieldmap(config.execution.derivatives['fmriprep'])
+    phase_config.workflow.force = force
+    phase_config.workflow.ignore = ignore
+    phase_config.workflow.regression_method = 'odr'
+    run_wf = init_single_run_wf(_bold_file())
 
-    with mock_config():
-        deriv_dir = config.execution.derivatives['fmriprep']
-        _write_fieldmap(deriv_dir, raw_sources=raw_sources)
-        xfm = 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt'
-        boldref2fmap = str(deriv_dir / 'sub-01' / 'func' / xfm)
-        fieldmap = _find_fieldmap(boldref2fmap, subject='01', session=None)
-        assert fieldmap['id'] == 'auto00000'
-        assert fieldmap['coeffs'][0].endswith('_desc-coeff_fieldmap.nii.gz')
-        assert fieldmap['jacobian'] is jacobian
+    for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'mag_boldref_wf'):
+        resample = _resample(run_wf, name)
+        assert resample.inputs.fmap_coeffs[0].endswith('_desc-coeff_fieldmap.nii.gz'), name
+        assert resample.inputs.run2fmap_xfm.endswith('_to-auto00000_mode-image_xfm.txt'), name
+        assert resample.inputs.jacobian is jacobian, name
 
-        config.workflow.ignore = ['fmap-jacobian']
-        assert _find_fieldmap(boldref2fmap, subject='01', session=None)['jacobian'] is False
+    for name in ('jolt_boldref_wf', 'jolt_T1w_wf', 'jolt_MNI152NLin6Asym_res_2_wf'):
+        resample = _resample(run_wf, name)
+        assert resample.inputs.fmap_coeffs, name
+        assert resample.inputs.jacobian is False, name
+
+    # From the BOLD reference space, distortions have already been corrected
+    warp = _resample(run_wf, 'phaseDenoised_T1w_wf')
+    assert not any('auto00000' in xfm for xfm in warp.inputs.transforms)
+
+    assert 'fieldmap auto00000' in run_wf.__desc__
+    assert ('Jacobian modulation' in run_wf.__desc__) is jacobian
+
+
+def test_init_single_run_wf_fieldmap_jacobian_unknown(phase_config):
+    """Without fMRIPrep's records or raw fieldmaps, the Jacobian must be set by the user."""
+    _write_fieldmap(config.execution.derivatives['fmriprep'])
+    with pytest.raises(ValueError, match='fmap-jacobian'):
+        init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_fieldmap_missing(phase_config):
+    """A fieldmap that fMRIPrep applied must be found, or distortions would be left in."""
+    _write_fieldmap(config.execution.derivatives['fmriprep'], coeffs=False)
+    phase_config.workflow.ignore = ['fmap-jacobian']
+    with pytest.raises(ValueError, match='coefficients of fieldmap auto00000'):
+        init_single_run_wf(_bold_file())
+
+
+def _tshift(run_wf):
+    node = run_wf.get_node('mag_stc_wf.slice_timing_correction')
+    return None if node is None else node.inputs
+
+
+def test_init_single_run_wf_slice_timing_defaults(phase_config):
+    """Without fMRIPrep's records, its defaults apply: correct to --slice-time-ref."""
+    _set_metadata(SliceTiming=[0.0, 1.0])
+    tshift = _tshift(init_single_run_wf(_bold_file()))
+    assert tshift.tzero == 0.5
+    assert tshift.slice_timing == [0.0, 1.0]
+    # fMRIPrep's confounds mark no non-steady-state volumes
+    assert tshift.ignore == 0
+
+    phase_config.workflow.slice_time_ref = 0.0
+    assert _tshift(init_single_run_wf(_bold_file())).tzero == 0.0
+
+
+def test_init_single_run_wf_slice_timing_records(phase_config):
+    """fMRIPrep's records of its slice-timing correction win over --slice-time-ref."""
+    _set_metadata(SliceTiming=[0.0, 1.0])
+    func_dir = config.execution.derivatives['fmriprep'] / 'sub-01' / 'func'
+    sidecar = func_dir / 'sub-01_task-rest_space-T1w_desc-preproc_bold.json'
+    sidecar.write_text(json.dumps({'SliceTimingCorrected': True, 'StartTime': 0.25}))
+    phase_config.workflow.slice_time_ref = 0.0
+    run_wf = init_single_run_wf(_bold_file())
+    assert _tshift(run_wf).tzero == 0.25
+    assert '0.25s' in run_wf.__desc__
+
+    # fMRIPrep did not correct the run
+    sidecar.write_text(json.dumps({'SliceTimingCorrected': False}))
+    assert _tshift(init_single_run_wf(_bold_file())) is None
+
+    # Unless forced
+    phase_config.workflow.force = ['slicetiming']
+    assert _tshift(init_single_run_wf(_bold_file())).tzero == 0.0
+
+
+def test_init_single_run_wf_ignore_slicetiming(phase_config):
+    _set_metadata(SliceTiming=[0.0, 1.0])
+    phase_config.workflow.ignore = ['slicetiming']
+    assert _tshift(init_single_run_wf(_bold_file())) is None
+
+
+@pytest.mark.parametrize(
+    ('setting', 'value', 'match'),
+    [
+        ('retroicor', True, 'RETROICOR'),
+        ('unwrap_phase', True, '--unwrap'),
+        ('gift_dimensionality', 5, 'GIFT'),
+        ('cifti_output', '91k', '--cifti-output 91k'),
+    ],
+)
+def test_init_single_run_wf_not_implemented(phase_config, setting, value, match):
+    setattr(phase_config.workflow, setting, value)
+    with pytest.raises(NotImplementedError, match=match):
+        init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_gift_unset(phase_config):
+    """A configuration loaded without the command line leaves GIFT unset (None)."""
+    phase_config.workflow.gift_dimensionality = None
+    assert init_single_run_wf(_bold_file()) is not None
+
+
+def test_init_single_run_wf_respiration_warning(phase_config):
+    """--respiration without multiband slice timing is a warning, or an error if requested."""
+    phase_config.workflow.respiration = True
+    run_wf = init_single_run_wf(_bold_file())
+    assert run_wf.get_node('bold_confounds_wf.phase_resp') is None
+
+    phase_config.workflow.err_on_warn = True
+    with pytest.raises(RuntimeError, match='--respiration was requested'):
+        init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_no_carpet_transform(phase_config):
+    """Without fMRIPrep's MNI152NLin2009cAsym transform, there are no carpet plots."""
+    anat_dir = config.execution.derivatives['fmriprep'] / 'sub-01' / 'anat'
+    (anat_dir / 'sub-01_from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5').unlink()
+    run_wf = init_single_run_wf(_bold_file())
+    assert run_wf.get_node('jolt_carpet_wf') is None
+    assert run_wf.get_node('ds_jolt_func') is not None
+
+    phase_config.workflow.err_on_warn = True
+    with pytest.raises(RuntimeError, match='No carpet plots'):
+        init_single_run_wf(_bold_file())

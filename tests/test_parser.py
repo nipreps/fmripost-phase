@@ -67,13 +67,21 @@ def test_respiration_is_opt_in(tmp_path):
     assert _parse(tmp_path, '--respiration').respiration is True
 
 
-def test_unwrap_is_disabled(tmp_path, capsys):
-    """--unwrap is refused, with the reason, and unwrapped phase is not written."""
+def test_unwrap(tmp_path):
+    """--unwrap is accepted; building the workflow refuses it (not implemented yet)."""
     assert _parse(tmp_path).unwrap_phase is False
-    with pytest.raises(SystemExit):
-        _parse(tmp_path, '--unwrap')
+    assert _parse(tmp_path, '--unwrap').unwrap_phase is True
 
-    assert '--unwrap is disabled for now' in capsys.readouterr().err
+
+def test_derivatives_optional(tmp_path):
+    """--derivatives is checked when the workflow is built, as the common options are."""
+    opts = _build_parser().parse_args([str(tmp_path), str(tmp_path / 'out'), 'participant'])
+    assert opts.derivatives is None
+
+
+def test_gift_dimensionality_default(tmp_path):
+    """By default, GIFT is not applied."""
+    assert _parse(tmp_path).gift_dimensionality == 0
 
 
 def test_thermal_denoise_method(tmp_path):
@@ -111,44 +119,6 @@ def test_bids_filter_file_invalid(tmp_path, content):
     filter_file.write_text(content)
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--bids-filter-file', str(filter_file))
-
-
-@pytest.fixture
-def restore_config():
-    """Restore the global config sections that ``parse_args`` modifies.
-
-    Settings that ``parse_args`` checks against the input dataset start from their
-    defaults, since earlier tests (e.g., ``mock_config``) may leave others behind.
-    """
-    from fmripost_phase import config
-
-    sections = (config.execution, config.workflow, config.nipype, config.seeds)
-    saved = {
-        section: {k: v for k, v in vars(section).items() if not k.startswith('__')}
-        for section in sections
-    }
-    for name, value in (
-        ('participant_label', None),
-        ('task_id', None),
-        ('bids_filters', None),
-        ('derivatives', {}),
-        ('bids_database_dir', None),
-        ('layout', None),
-        ('_layout', None),
-        ('reports_only', False),
-    ):
-        setattr(config.execution, name, value)
-
-    yield config
-    for section, attrs in saved.items():
-        for name in set(vars(section)) - set(attrs):
-            if not name.startswith('__'):
-                delattr(section, name)
-
-        for name, value in attrs.items():
-            setattr(section, name, value)
-
-    config.loggers.init()
 
 
 def test_explicit_dests(tmp_path):
@@ -359,7 +329,7 @@ def test_config_file_end_to_end(tmp_path, restore_config):
 
     config.execution.bids_filters = None
     config.workflow.dummy_scans = None
-    config.workflow.ignore = ['fieldmaps']
+    config.workflow.ignore = ['fmap-jacobian']
     config.load(config_file, init=('execution',))
     _check()
 

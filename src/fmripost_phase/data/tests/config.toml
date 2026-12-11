@@ -25,6 +25,8 @@ write_graph = false
 
 [workflow]
 cifti_output = false
+err_on_warn = false
+force = []
 gift_dimensionality = 0
 ignore = []
 jolt = true
@@ -33,6 +35,7 @@ laplacian = true
 noise_filter = 0.01
 regressors_all_comps = false
 retroicor = false
+slice_time_ref = 0.5
 unwrap_phase = false
 
 [nipype]

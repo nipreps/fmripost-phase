@@ -69,16 +69,18 @@ The `BIDS Derivatives`_ specification describes the naming and metadata conventi
 Functional derivatives
 ~~~~~~~~~~~~~~~~~~~~~~
 
-**Unwrapped phase data**.
-Writing out unwrapped phase data (``--unwrap``) is disabled for now:
-ROMEO does not unwrap single-echo phase data reliably enough,
-and the option will return with multi-echo support.
-When enabled, unwrapped phase data are stored in the ``func/`` subfolder::
+The derivatives below are written in each output space requested with ``--output-spaces``
+(by default, only the BOLD reference space; see :ref:`output-spaces`).
+Derivatives in the BOLD reference space have no ``space`` entity, as fMRIPrep's;
+the others have the space's entities (e.g., ``space-T1w`` or
+``space-MNI152NLin6Asym_res-2``) after ``<source_entities>``.
+``<source_entities>`` are those of the raw magnitude series, without ``part``.
+The sidecar JSON files list the files each derivative was computed from (``Sources``).
 
-  sub-<label>/
-    func/
-      <source_entities>_part-phase_desc-unwrapped_bold.nii.gz
-      <source_entities>_part-phase_desc-unwrapped_bold.json
+**Unwrapped phase data**.
+Writing out unwrapped phase data (``--unwrap``) is not implemented yet:
+ROMEO does not unwrap single-echo phase data reliably enough,
+and the option will be implemented with multi-echo support.
 
 **Phase regression outputs**.
 Phase regression confounds are stored in the ``func/`` subfolder,
@@ -91,8 +93,8 @@ if ``--regression-method`` is not set to ``none``::
       <source_entities>_part-mag_desc-phaseDenoised_bold.json
       # Fitted phase time series from the phase regression
       # This can be combined with other confounds for denoising
-      <source_entities>_desc-fitted_timeseries.nii.gz
-      <source_entities>_desc-fitted_timeseries.json
+      <source_entities>_part-phase_desc-phaseNoise_bold.nii.gz
+      <source_entities>_part-phase_desc-phaseNoise_bold.json
 
 **LayNII phase outputs**.
 LayNII phase outputs are stored in the ``func/`` subfolder::
@@ -107,9 +109,14 @@ LayNII phase outputs are stored in the ``func/`` subfolder::
       <source_entities>_part-phase_desc-jolt_bold.nii.gz
       <source_entities>_part-phase_desc-jolt_bold.json
 
+      # If --laplacian is enabled
+      <source_entities>_part-phase_desc-laplacian_bold.nii.gz
+      <source_entities>_part-phase_desc-laplacian_bold.json
+
 **Complex-ICA derivatives**.
-Complex-ICA outputs from GIFT are stored in the ``func/`` subfolder,
-if ``--gift-dimensionality`` is not set to ``0``::
+GIFT complex ICA (``--gift-dimensionality``) is not implemented yet,
+and the workflow stops with an error if it is requested.
+When implemented, its outputs will be stored in the ``func/`` subfolder::
 
   sub-<label>/
     func/

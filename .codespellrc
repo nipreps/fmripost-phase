@@ -1,7 +1,0 @@
-[codespell]
-skip = .git,*.pdf,*.svg,*.html,dataset_description.json,*.bib
-# te - TE
-# Weill - name
-# reson - Reson. abbreviation in citation
-# prepair - PREPAIR, a phase-based physiological noise correction method
-ignore-words-list = te,weill,reson,prepair

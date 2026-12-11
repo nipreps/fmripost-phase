@@ -27,7 +27,7 @@ import json
 import pytest
 
 from fmripost_phase import config
-from fmripost_phase.utils.bids import collect_derivatives, run_entities
+from fmripost_phase.utils.bids import collect_raw_phase, collect_std2anat
 from fmripost_phase.workflows.base import bold_filters
 
 
@@ -68,98 +68,57 @@ def test_bold_filters_independent_subjects(filter_config):
     assert 'subject' not in filter_config.bids_filters
 
 
-def test_run_entities():
-    entities = run_entities(
-        'sub-01/ses-1/func/sub-01_ses-1_task-rest_run-2_space-MNI152NLin6Asym_'
-        'res-2_desc-preproc_bold.nii.gz'
-    )
-    assert entities == {
-        'subject': '01',
-        'session': '1',
-        'task': 'rest',
-        'acquisition': None,
-        'ceagent': None,
-        'reconstruction': None,
-        'direction': None,
-        'run': 2,
-    }
-
-
-def test_run_entities_subject_from_filters():
-    entities = run_entities('sub-01_task-rest_acq-mb_bold.nii.gz', {'subject': '01', 'run': 1})
-    assert entities['subject'] == '01'
-    assert entities['acquisition'] == 'mb'
-    # Only the subject comes from the filters
-    assert entities['run'] is None
-
-
-def test_run_entities_no_subject():
-    with pytest.raises(ValueError, match='Cannot determine the subject'):
-        run_entities('task-rest_bold.nii.gz')
-
-
-def _layout(root):
-    """Index a derivatives dataset as fMRIPost-Phase does for its input dataset."""
-    from bids.layout import BIDSLayout
-
-    return BIDSLayout(root, config=['bids', 'derivatives'], validate=False)
-
-
 def _touch(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('')
     return path
 
 
-@pytest.fixture
-def fmriprep_dir(tmp_path):
-    """An fMRIPrep derivatives dataset with two subjects and runs differing by acquisition."""
-    root = tmp_path / 'fmriprep'
-    root.mkdir()
+def _dataset(root, **description):
+    root.mkdir(parents=True)
     (root / 'dataset_description.json').write_text(
-        json.dumps(
-            {
-                'Name': 'fMRIPrep',
-                'BIDSVersion': '1.9.0',
-                'DatasetType': 'derivative',
-                'GeneratedBy': [{'Name': 'fMRIPrep'}],
-            },
-        ),
+        json.dumps({'Name': root.name, 'BIDSVersion': '1.10.0', **description}),
     )
-    for sub in ('01', '02'):
-        _touch(root / f'sub-{sub}' / 'anat' / f'sub-{sub}_desc-preproc_T1w.nii.gz')
-        for acq in ('', '_acq-mb'):
-            confounds = f'sub-{sub}_task-rest{acq}_desc-confounds_timeseries.tsv'
-            _touch(root / f'sub-{sub}' / 'func' / confounds)
-
     return root
 
 
-def test_collect_derivatives_no_run_leakage(fmriprep_dir):
-    """A run's derivatives do not include those of a run that only adds an entity."""
-    found = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=_layout(fmriprep_dir),
-        entities=run_entities(
-            fmriprep_dir / 'sub-01' / 'func' / 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_'
-            'desc-preproc_bold.nii.gz'
-        ),
-        fieldmap_id=None,
-        allow_multiple=False,
+def test_collect_raw_phase(tmp_path):
+    """The phase of a magnitude series has the same run and echo, and no other entity."""
+    from bids.layout import BIDSLayout
+
+    raw_dir = _dataset(tmp_path / 'raw')
+    func_dir = raw_dir / 'sub-01' / 'func'
+    for stem in (
+        'sub-01_task-rest_echo-1_part-{part}_bold',
+        'sub-01_task-rest_echo-2_part-{part}_bold',
+        'sub-01_task-rest_acq-mb_echo-1_part-{part}_bold',
+    ):
+        for part in ('mag', 'phase'):
+            _touch(func_dir / f'{stem.format(part=part)}.nii.gz')
+
+    layout = BIDSLayout(raw_dir, validate=False)
+    magnitude = func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz'
+    assert collect_raw_phase(layout, magnitude) == str(
+        func_dir / 'sub-01_task-rest_echo-2_part-phase_bold.nii.gz'
     )
-    assert found['bold_confounds'].endswith('sub-01_task-rest_desc-confounds_timeseries.tsv')
+
+    (func_dir / 'sub-01_task-rest_echo-2_part-phase_bold.nii.gz').unlink()
+    layout = BIDSLayout(raw_dir, validate=False)
+    with pytest.raises(ValueError, match='No phase data found'):
+        collect_raw_phase(layout, magnitude)
 
 
-def test_collect_derivatives_anat_subject(fmriprep_dir):
-    """Anatomical derivatives come from the run's subject only."""
-    found = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=_layout(fmriprep_dir),
-        entities=run_entities(
-            fmriprep_dir / 'sub-02' / 'func' / 'sub-02_task-rest_space-MNI152NLin6Asym_res-2_'
-            'desc-preproc_bold.nii.gz'
-        ),
-        fieldmap_id=None,
-        allow_multiple=False,
+@pytest.mark.parametrize('session', [None, '1'])
+def test_collect_std2anat(tmp_path, session):
+    """The carpet plot transform is found in the run's session or at the subject level."""
+    fmriprep_dir = _dataset(
+        tmp_path / 'fmriprep',
+        DatasetType='derivative',
+        GeneratedBy=[{'Name': 'fMRIPrep'}],
     )
-    assert found['anat_preproc'].endswith('sub-02_desc-preproc_T1w.nii.gz')
+    anat_dir = fmriprep_dir / 'sub-01' / 'anat'
+    xfm = _touch(anat_dir / 'sub-01_from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5')
+    _touch(anat_dir / 'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5')
+    entities = {'subject': '01', 'session': session}
+    assert collect_std2anat([fmriprep_dir], entities) == str(xfm)
+    assert collect_std2anat([fmriprep_dir], {'subject': '02', 'session': session}) is None

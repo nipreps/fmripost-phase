@@ -76,7 +76,7 @@ def init_bold_confs_wf(
     from fmripost_phase.interfaces.confounds import GatherConfounds
     from fmripost_phase.interfaces.highcor import MAX_COMPONENTS, VARIANCE, HighCor
     from fmripost_phase.interfaces.plotting import HighCorROIPlot, HighCorVariancePlot
-    from fmripost_phase.utils.utils import clean_datasinks
+    from fmripost_phase.workflows.runs import clean_datasinks
 
     workflow = Workflow(name=name)
     workflow.__desc__ = """\
@@ -309,13 +309,13 @@ def _merge_dicts(first, second):
 def init_carpetplot_wf(
     mem_gb: float,
     metadata: dict,
-    cifti_output: bool,
     name: str = 'bold_carpet_wf',
 ):
     """Build a workflow to generate *carpet* plots.
 
-    Resamples the MNI parcellation
-    (ad-hoc parcellation derived from the Harvard-Oxford template and others).
+    Resamples fMRIPrep's MNI152NLin2009cAsym parcellation for carpet plots
+    (ad-hoc parcellation derived from the Harvard-Oxford template and others)
+    into the space of the BOLD series.
 
     Parameters
     ----------
@@ -331,17 +331,17 @@ def init_carpetplot_wf(
     Inputs
     ------
     bold
-        BOLD image, in MNI152NLin6Asym space + 2mm resolution.
+        BOLD series, in the BOLD reference space.
     bold_mask
         BOLD series mask in same space as ``bold``.
     confounds_file
         TSV of all aggregated confounds
-    boldref2anat_xfm
-        Transform from boldref to anat space
-    std2anat_xfm
-        Transform from standard space to anat space
-    cifti_bold
-        BOLD image in CIFTI format, to be used in place of volumetric BOLD
+    transforms
+        Transforms that map the BOLD reference to MNI152NLin2009cAsym, as ANTs takes them:
+        fMRIPrep's coregistration transforms (inverted, see ``invert_transform_flags``),
+        then its MNI152NLin2009cAsym-to-anatomical transform.
+    invert_transform_flags
+        Whether to invert each of ``transforms``.
     crown_mask
         Mask of brain edge voxels. Dropped.
     acompcor_mask
@@ -372,9 +372,8 @@ def init_carpetplot_wf(
                 'bold',
                 'bold_mask',
                 'confounds_file',
-                'boldref2anat_xfm',
-                'std2anat_xfm',
-                'cifti_bold',
+                'transforms',
+                'invert_transform_flags',
                 'dummy_scans',
                 'desc',
             ],
@@ -413,9 +412,9 @@ def init_carpetplot_wf(
     )
 
     parcels = pe.Node(niu.Function(function=_carpet_parcellation), name='parcels')
-    parcels.inputs.nifti = not cifti_output
+    parcels.inputs.nifti = True
 
-    # Warp segmentation into MNI152NLin6Asym space
+    # Warp the segmentation into the space of the BOLD series
     resample_parc = pe.Node(
         ApplyTransforms(
             dimension=3,
@@ -428,7 +427,6 @@ def init_carpetplot_wf(
                     extension=['.nii', '.nii.gz'],
                 )
             ),
-            invert_transform_flags=[True, False],
             interpolation='MultiLabel',
             args='-u int',
         ),
@@ -436,18 +434,12 @@ def init_carpetplot_wf(
     )
 
     workflow = Workflow(name=name)
-    # List transforms
-    mrg_xfms = pe.Node(niu.Merge(2), name='mrg_xfms')
-    if cifti_output:
-        workflow.connect(inputnode, 'cifti_bold', conf_plot, 'in_cifti')
-
     workflow.connect([
-        (inputnode, mrg_xfms, [
-            ('boldref2anat_xfm', 'in1'),
-            ('std2anat_xfm', 'in2'),
+        (inputnode, resample_parc, [
+            ('bold_mask', 'reference_image'),
+            ('transforms', 'transforms'),
+            ('invert_transform_flags', 'invert_transform_flags'),
         ]),
-        (inputnode, resample_parc, [('bold_mask', 'reference_image')]),
-        (mrg_xfms, resample_parc, [('out', 'transforms')]),
         (inputnode, conf_plot, [
             ('bold', 'in_nifti'),
             ('confounds_file', 'confounds_file'),

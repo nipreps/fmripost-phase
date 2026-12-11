@@ -46,7 +46,7 @@ def init_svht_wf(
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian
     from fmripost_phase.interfaces.denoising import SVHTDenoise, ThermalNoisePlot
-    from fmripost_phase.utils.utils import clean_datasinks
+    from fmripost_phase.workflows.runs import clean_datasinks
 
     omp_nthreads = config.nipype.omp_nthreads or 1
 

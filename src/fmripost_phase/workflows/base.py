@@ -27,12 +27,14 @@ fMRIPost phase workflows
 .. autofunction:: init_fmripost_phase_wf
 .. autofunction:: init_single_subject_wf
 .. autofunction:: init_single_run_wf
+.. autofunction:: init_magnitude_stc_wf
+.. autofunction:: init_boldref_warp_wf
 
 """
 
-import os
 import sys
 from copy import deepcopy
+from pathlib import Path
 
 import yaml
 from nipype.interfaces import utility as niu
@@ -40,7 +42,20 @@ from nipype.pipeline import engine as pe
 from packaging.version import Version
 
 from fmripost_phase import config
-from fmripost_phase.utils.utils import _get_wf_name, clean_datasinks, update_dict
+from fmripost_phase.utils.utils import _get_wf_name
+from fmripost_phase.workflows.runs import bold_filters, clean_datasinks, get_nss
+
+__all__ = [
+    'bold_filters',
+    'clean_datasinks',
+    'collect_bold_files',
+    'get_nss',
+    'init_boldref_warp_wf',
+    'init_fmripost_phase_wf',
+    'init_magnitude_stc_wf',
+    'init_single_run_wf',
+    'init_single_subject_wf',
+]
 
 
 def init_fmripost_phase_wf():
@@ -118,11 +133,9 @@ def init_single_subject_wf(subject_id: str):
         ``bids_dir`` is a raw BIDS dataset and preprocessing derivatives
         are provided through ``--derivatives``.
     3.  Loop over runs. Each echo of a multi-echo run is postprocessed separately.
-    4.  Collect each run's associated files.
-        -   Transform(s) to standard spaces
-        -   Confounds file
+    4.  Collect each run's fMRIPrep derivatives.
     5.  Run phase processing steps.
-    6.  Warp phase derivatives to requested output spaces.
+    6.  Resample phase derivatives to the requested output spaces.
 
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -131,7 +144,7 @@ def init_single_subject_wf(subject_id: str):
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.reportlets import AboutSummary, SubjectSummary
-    from fmripost_phase.utils.bids import drop_echo
+    from fmripost_phase.utils.collect import drop_echo
 
     spaces = config.workflow.spaces
 
@@ -163,10 +176,10 @@ It is released under the
 ### References
 
 """
-    subject_data = collect_bold_files(subject_id)
+    bold_files = collect_bold_files(subject_id)
 
     # Make sure we always go through these two checks
-    if not subject_data['bold']:
+    if not bold_files:
         task_id = config.execution.task_id
         raise RuntimeError(
             f'No BOLD images found for participant {subject_id} and '
@@ -176,21 +189,21 @@ It is released under the
         )
 
     config.loggers.workflow.info(
-        f'Collected subject data:\n{yaml.dump(subject_data, default_flow_style=False, indent=4)}',
+        f'Collected BOLD runs:\n{yaml.dump(bold_files, default_flow_style=False, indent=4)}',
     )
 
     bids_info = pe.Node(
         BIDSInfo(
             bids_dir=config.execution.bids_dir,
             bids_validate=False,
-            in_file=subject_data['bold'][0],
+            in_file=bold_files[0],
         ),
         name='bids_info',
     )
 
     summary = pe.Node(
         SubjectSummary(
-            bold=subject_data['bold'],
+            bold=bold_files,
             std_spaces=spaces.get_spaces(nonstandard=False),
             nstd_spaces=spaces.get_spaces(standard=False),
         ),
@@ -207,7 +220,7 @@ It is released under the
 
     ds_report_summary = pe.Node(
         DerivativesDataSink(
-            source_file=drop_echo(subject_data['bold'][0]),
+            source_file=drop_echo(bold_files[0]),
             base_directory=config.execution.output_dir,
             desc='summary',
             datatype='figures',
@@ -219,7 +232,7 @@ It is released under the
 
     ds_report_about = pe.Node(
         DerivativesDataSink(
-            source_file=drop_echo(subject_data['bold'][0]),
+            source_file=drop_echo(bold_files[0]),
             base_directory=config.execution.output_dir,
             desc='about',
             datatype='figures',
@@ -234,95 +247,112 @@ It is released under the
     func_pre_desc = f"""
 Functional data postprocessing
 
-: For each of the {len(subject_data['bold'])} BOLD runs found per subject
+: For each of the {len(bold_files)} BOLD runs found per subject
 (across all tasks and sessions), the following postprocessing was performed.
 """
     workflow.__desc__ += func_pre_desc
 
-    for bold_file in subject_data['bold']:
+    for bold_file in bold_files:
         single_run_wf = init_single_run_wf(bold_file)
         workflow.add_nodes([single_run_wf])
 
     return clean_datasinks(workflow)
 
 
-def bold_filters(subject_id: str) -> dict:
-    """Build the BIDS filters that select a subject's BOLD runs.
+def collect_bold_files(subject_id: str) -> list[str]:
+    """List the raw magnitude BOLD series of a subject to postprocess.
 
-    ``--bids-filter-file`` filters are combined with the subject and, when given,
-    ``--task-id``. If both set the task, ``--task-id`` wins, so the command line
-    can narrow a shared filter file without editing it.
-    The filters in the configuration are not modified.
-    """
-    filters = {**(config.execution.bids_filters or {}), 'subject': subject_id}
-    task_id = config.execution.task_id
-    if task_id:
-        if filters.get('task') not in (None, task_id):
-            config.loggers.workflow.warning(
-                f'--task-id {task_id!r} overrides the task filter in --bids-filter-file '
-                f'({filters["task"]!r}).'
-            )
-
-        filters['task'] = task_id
-
-    return filters
-
-
-def collect_bold_files(subject_id: str) -> dict:
-    """Collect the BOLD runs of a subject to postprocess.
-
-    There is one run per raw magnitude BOLD file, restricted by :func:`bold_filters`.
+    There is one run per raw magnitude series (``part-mag``), restricted by
+    :func:`~fmripost_phase.workflows.runs.bold_filters`.
     Each echo of a multi-echo run is postprocessed on its own.
 
-    Returns the collected data, with the list of BOLD runs under the ``'bold'`` key.
+    Raises
+    ------
+    ValueError
+        Without ``--derivatives``: fMRIPost-Phase processes the raw data, so ``bids_dir``
+        must be the raw dataset, and fMRIPrep's outputs must be given as derivatives.
     """
-    from bids.utils import listify
-
-    from fmripost_phase.utils.bids import collect_derivatives
+    if not config.execution.derivatives:
+        raise ValueError(
+            'fMRIPost-Phase processes the raw magnitude and phase data: give the raw BIDS '
+            "dataset as bids_dir, and fMRIPrep's outputs with --derivatives."
+        )
 
     config.loggers.workflow.info('Raw+derivatives workflow mode enabled')
-    subject_data = collect_derivatives(
-        raw_dataset=config.execution.layout,
-        derivatives_dataset=None,
-        entities=bold_filters(subject_id),
-        fieldmap_id=None,
-        allow_multiple=True,
-        spaces=None,
+    bold_files = config.execution.layout.get(
+        return_type='file',
+        **{
+            **bold_filters(subject_id),
+            'datatype': 'func',
+            'part': 'mag',
+            'suffix': 'bold',
+            'extension': ['.nii.gz', '.nii'],
+        },
     )
-    subject_data['bold'] = sorted(listify(subject_data['bold_magnitude_raw'] or []))
-    return subject_data
+    return sorted(bold_files)
 
 
 def init_single_run_wf(bold_file):
-    """Set up a single-run workflow for fMRIPost-Phase."""
-    from bids.layout import parse_file_entities
+    """Set up a single-run workflow for fMRIPost-Phase.
+
+    ``bold_file`` is a raw magnitude series (``part-mag``); each echo of a multi-echo run
+    is postprocessed on its own. Its phase series is found in the raw dataset, and the
+    run's fMRIPrep derivatives (head-motion and coregistration transforms, BOLD
+    references and brain mask, fieldmap, confounds, and anatomical-to-template transforms)
+    are collected with *nipost* (:func:`~fmripost_phase.utils.collect.collect_run`).
+
+    The phase is never interpolated as a wrapped angle: the magnitude and phase are
+    resampled into the run's BOLD reference space (the processing space,
+    :data:`~fmripost_phase.utils.processing.PROCESSING_SPACE`) through their real and
+    imaginary parts, in one step with *nipost* that applies fMRIPrep's head-motion
+    transforms and, when fMRIPrep corrected the run with one, its fieldmap. The
+    resampled phase is then unwrapped in space, for the confounds and phase regression.
+
+    Phase derivatives computed in the run's native space (LayNii's jolt, jump and
+    Laplacian) are resampled from there into each output space in one step. Those
+    computed in the BOLD reference space (phase regression) are resampled from there,
+    with fMRIPrep's coregistration and normalization transforms.
+    How fMRIPrep slice-timing corrected the run, and whether it modulated its fieldmap
+    correction by the Jacobian, are resolved from fMRIPrep's records
+    (:func:`~fmripost_phase.workflows.runs.resolve_generation`).
+    """
+    import nibabel as nb
     from bids.utils import listify
     from fmriprep.utils.bids import dismiss_echo
     from fmriprep.utils.misc import estimate_bold_mem_usage
-    from fmriprep.workflows.bold.apply import init_bold_volumetric_resample_wf
-    from fmriprep.workflows.bold.stc import init_bold_stc_wf
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.header import ValidateImage
-    from smriprep.workflows.outputs import init_template_iterator_wf
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian, Scale2Radians
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
+    from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
     from fmripost_phase.utils.bids import (
+        CARPET_TEMPLATE,
         bids_uri,
-        check_output_spaces,
-        collect_derivatives,
-        run_entities,
+        collect_raw_phase,
+        collect_std2anat,
     )
+    from fmripost_phase.utils.collect import collect_run
+    from fmripost_phase.utils.planning import get_output_spaces, plan_run
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
     from fmripost_phase.workflows.denoising import init_svht_wf
     from fmripost_phase.workflows.regression import init_phase_regression_wf
+    from fmripost_phase.workflows.resampling import get_target_grid, init_bold_resample_wf
+    from fmripost_phase.workflows.runs import (
+        fmriprep_dirs,
+        log_run_inputs,
+        resolve_generation,
+        space_slug,
+        target_shape,
+        warn_or_raise,
+    )
 
-    spaces = config.workflow.spaces
-    nonstd_spaces = set(spaces.get_nonstandard())
-    freesurfer_spaces = set(spaces.get_fs_spaces())
+    _check_unsupported_options()
+
+    output_spaces = get_output_spaces(config.workflow.spaces)
     omp_nthreads = config.nipype.omp_nthreads
 
     workflow = Workflow(name=_get_wf_name(bold_file, 'single_run'))
@@ -332,76 +362,42 @@ def init_single_run_wf(bold_file):
     mem_gb = estimate_bold_mem_usage(bold_file)[1]
     multiecho = isinstance(bold_file, list)  # XXX: This won't work
 
-    # Only the entities that identify the run, so neither entities of other runs
-    # nor those of this file (e.g., part-mag) leak into derivative queries.
-    # The raw data are selected by echo too, since each echo is postprocessed on its own.
-    entities = run_entities(bold_file)
-    raw_entities = {**entities, 'echo': parse_file_entities(bold_file).get('echo')}
-
-    # Collect raw magnitude and phase data
-    functional_cache = collect_derivatives(
-        raw_dataset=config.execution.layout,
-        derivatives_dataset=None,
-        entities=raw_entities,
-        fieldmap_id=None,
-        allow_multiple=False,
-        spaces=None,
+    # The raw phase of the same echo, and the run's fMRIPrep derivatives
+    phase_file = collect_raw_phase(config.execution.layout, bold_file)
+    datasets = fmriprep_dirs()
+    run_inputs = collect_run(
+        bold_file,
+        fmriprep_dirs=datasets,
+        references=output_spaces,
+        filters=config.execution.bids_filters,
     )
-    # Collect native-space derivatives and transforms
-    for deriv_dir in config.execution.derivatives.values():
-        functional_cache = update_dict(
-            functional_cache,
-            collect_derivatives(
-                raw_dataset=None,
-                derivatives_dataset=deriv_dir,
-                entities=entities,
-                fieldmap_id=None,
-                allow_multiple=False,
-                spaces=spaces,
-            ),
-        )
+    log_run_inputs(run_inputs)
 
-    check_output_spaces(functional_cache)
-
-    # fMRIPrep's fieldmap, if it corrected the run's distortions with one
-    fieldmap = _find_fieldmap(
-        functional_cache['boldref2fmap'],
-        subject=entities['subject'],
-        session=entities.get('session'),
-    )
-    fmapid = fieldmap['id'] if fieldmap else None
-    if fieldmap:
-        functional_cache['fmap_coeff'] = fieldmap['coeffs']
-        config.loggers.workflow.info(
-            f'Distortions will be corrected with fMRIPrep fieldmap {fmapid} '
-            'when resampling to anatomical and standard spaces.'
-        )
-
-    config.loggers.workflow.info(
-        (
-            f'Collected run data for {os.path.basename(bold_file)}:\n'
-            f'{yaml.dump(dict(functional_cache), default_flow_style=False, indent=4)}'
-        ),
-    )
-
-    if not functional_cache['bold_phase_raw']:
-        raise ValueError(f'No phase data found for {bold_file}.')
-
-    for required in ('bold_hmc', 'bold_mask_native', 'bold_boldref'):
-        if not functional_cache[required]:
-            raise ValueError(f'No {required} derivative found for {bold_file}.')
+    # Every space is generated from the raw data, so its derivatives are checked here:
+    # the head-motion transforms, the BOLD reference and brain mask, the fieldmap that
+    # fMRIPrep applied, and the transforms to each output space.
+    # Each echo is resampled on its own, with fMRIPrep's head-motion transforms.
+    plan = plan_run(run_inputs, output_spaces, has_raw_bold=True, force_resample=True)
+    processing = plan.processing
 
     if config.workflow.dummy_scans is not None:
         skip_vols = config.workflow.dummy_scans
+    elif run_inputs.confounds:
+        skip_vols = get_nss(run_inputs.confounds)
     else:
-        if not functional_cache['bold_confounds']:
-            raise ValueError(
-                'No confounds detected. '
-                'Automatic dummy scan detection cannot be performed. '
-                'Please set the `--dummy-scans` flag explicitly.'
-            )
+        raise ValueError(
+            f'fMRIPrep wrote no confounds for {bold_file}, so the number of '
+            'non-steady-state volumes cannot be detected. Set --dummy-scans.'
+        )
 
-        skip_vols = get_nss(functional_cache['bold_confounds'])
+    # How fMRIPrep slice-timing corrected the run, and modulated its fieldmap correction
+    generation = resolve_generation(
+        bold_file=bold_file,
+        metadata=bold_metadata,
+        run_inputs=run_inputs,
+        fmriprep_dirs=datasets,
+    )
+    stc = generation.stc
 
     inputnode = pe.Node(
         niu.IdentityInterface(
@@ -409,88 +405,57 @@ def init_single_run_wf(bold_file):
                 # raw data
                 'magnitude_raw',
                 'phase_raw',
-                # confounds
+                # fMRIPrep's derivatives
                 'confounds',
-                # transforms to boldref
-                'hmc',
-                'boldref2fmap',
                 'bold_mask',
                 'boldref',
-                'boldref2anat_xfm',
-                # field map
-                'fmap_coeff',
-                # anatomical data
-                'anat_preproc',
-                'anat_mask',
-                'mni2009c2anat_xfm',
             ],
         ),
         name='inputnode',
     )
-    inputnode.inputs.magnitude_raw = functional_cache['bold_magnitude_raw']
-    inputnode.inputs.phase_raw = functional_cache['bold_phase_raw']
-    inputnode.inputs.confounds = functional_cache['bold_confounds']
-    inputnode.inputs.hmc = functional_cache['bold_hmc']
-    inputnode.inputs.boldref2fmap = functional_cache['boldref2fmap']
-    if fieldmap:
-        inputnode.inputs.fmap_coeff = fieldmap['coeffs']
-    inputnode.inputs.bold_mask = functional_cache['bold_mask_native']
-    inputnode.inputs.boldref = functional_cache['bold_boldref']
-    inputnode.inputs.boldref2anat_xfm = functional_cache['boldref2anat']
-    inputnode.inputs.anat_preproc = functional_cache['anat_preproc']
-    inputnode.inputs.anat_mask = functional_cache['anat_mask']
-    inputnode.inputs.mni2009c2anat_xfm = functional_cache['mni2009c2anat_xfm']
+    inputnode.inputs.magnitude_raw = bold_file
+    inputnode.inputs.phase_raw = phase_file
+    inputnode.inputs.confounds = run_inputs.confounds
+    inputnode.inputs.bold_mask = run_inputs.bold_mask
+    inputnode.inputs.boldref = run_inputs.boldrefs['run']
 
-    def _init_resample_wf(name, *, motion_correct, target, intensity=False):
-        """Resample a series from the run's native or boldref space to a target space.
+    bold_shape = nb.load(bold_file).shape
+    target_grids = {}
 
-        ``motion_correct`` applies the head-motion transforms, for series that have not
-        been motion corrected yet. ``target`` is ``'boldref'``, ``'anat'`` or ``'std'``;
-        for ``'std'``, the caller connects the template iterator's outputs.
+    def _target_grid(space_plan):
+        if space_plan.key not in target_grids:
+            target_grids[space_plan.key] = get_target_grid(space_plan, run_inputs)
 
-        Resampling to ``'anat'`` and ``'std'`` also corrects distortions with fMRIPrep's
-        fieldmap, if it used one, because fMRIPrep registered its distortion-corrected
-        BOLD reference to the anatomical image. Resampling to ``'boldref'`` does not,
-        so the magnitude and phase stay aligned with each other in the distorted space.
-        Only ``intensity`` series (magnitude-like, not phase-derived) are modulated by
-        the Jacobian of the distortion, and only when fMRIPrep would have done so.
+        return target_grids[space_plan.key]
+
+    def _init_resample_wf(name, space_plan, *, jacobian):
+        """Resample a series of the run's native space into one space, in one step.
+
+        The series goes through fMRIPrep's head-motion transforms, its fieldmap (if it
+        applied one to the run), and the transforms to ``space_plan``.
+        ``jacobian`` modulates the fieldmap correction by the Jacobian of the distortion,
+        which only intensities (or real and imaginary parts) may be.
+        Inputs ``inputnode.bold_minimal``, outputs ``outputnode.bold``.
         """
-        sdc = bool(fmapid) and target in ('anat', 'std')
-        resample_wf = init_bold_volumetric_resample_wf(
+        target = _target_grid(space_plan)
+        resample_wf = init_bold_resample_wf(
             metadata=bold_metadata,
-            mem_gb=mem_gb,
-            jacobian=sdc and intensity and fieldmap['jacobian'],
-            fieldmap_id=fmapid if sdc else None,
+            run_inputs=run_inputs,
+            plan=space_plan,
+            target=target,
+            jacobian=jacobian,
+            fallback_trt=generation.fallback_trt,
             omp_nthreads=omp_nthreads,
+            mem_gb=estimate_resample_mem_gb(
+                bold_shape,
+                target_shape(target, run_inputs.boldrefs['run']),
+                fieldmap=bool(run_inputs.fmap_id),
+                jacobian=jacobian,
+            ),
             name=name,
         )
-        connections = [('bold_mask', 'inputnode.run_boldref')]
-        if motion_correct:
-            connections.append(('hmc', 'inputnode.motion_xfm'))
-
-        if sdc:
-            connections += [
-                ('boldref2fmap', 'inputnode.run2fmap_xfm'),
-                ('fmap_coeff', 'inputnode.fmap_coeff'),
-            ]
-
-        if target == 'boldref':
-            connections.append(('bold_mask', 'inputnode.target_ref_file'))
-        elif target == 'anat':
-            # As in fMRIPrep, keep the BOLD resolution in anat space,
-            # rather than resampling the series onto the (much finer) anatomical grid.
-            resample_wf.inputs.inputnode.resolution = 'native'
-            connections += [
-                ('boldref2anat_xfm', 'inputnode.template2anat_xfm'),
-                ('anat_preproc', 'inputnode.target_ref_file'),
-                ('anat_mask', 'inputnode.target_mask'),
-            ]
-        elif target == 'std':
-            connections.append(('boldref2anat_xfm', 'inputnode.template2anat_xfm'))
-        else:
-            raise ValueError(f'Unknown target space: {target}')
-
-        workflow.connect([(inputnode, resample_wf, connections)])
+        # The run's boilerplate describes the resampling once
+        resample_wf.__desc__ = ''
         return resample_wf
 
     validate_bold = pe.Node(
@@ -530,19 +495,19 @@ def init_single_run_wf(bold_file):
             (phase_to_radians, denoise_buffer, [('out_file', 'phase')]),
         ])  # fmt:skip
 
-    # Apply slice timing correction, if requested
+    # Slice-timing correct the magnitude (after thermal denoising) as fMRIPrep corrected
+    # the run, or as --force/--ignore slicetiming set
     stc_buffer = pe.Node(
         niu.IdentityInterface(fields=['bold_file']),
         name='stc_buffer',
     )
-    run_stc = ('SliceTiming' in bold_metadata) and 'slicetiming' not in config.workflow.ignore
-    if run_stc:
-        mag_stc_wf = init_bold_stc_wf(
-            mem_gb=mem_gb,
+    if stc.apply:
+        mag_stc_wf = init_magnitude_stc_wf(
             metadata=bold_metadata,
+            stc=stc,
+            skip_vols=generation.stc_skip_vols,
             name='mag_stc_wf',
         )
-        mag_stc_wf.inputs.inputnode.skip_vols = skip_vols
         workflow.connect([
             (denoise_buffer, mag_stc_wf, [('magnitude', 'inputnode.bold_file')]),
             (mag_stc_wf, stc_buffer, [('outputnode.stc_file', 'bold_file')]),
@@ -603,12 +568,14 @@ def init_single_run_wf(bold_file):
         workflow.connect([(magnitude_from[0], unwrap, [(magnitude_from[1], 'magnitude')])])
         return unwrap
 
-    # Warp to boldref space (motion correction). The phase wraps, so interpolating it
-    # directly would blend values across 2*pi jumps. Instead, the magnitude and the
-    # wrapped phase are converted to real and imaginary parts, which vary smoothly in
-    # space, these are resampled, and the result is converted back to magnitude and phase.
-    # Both series go through the same transforms (head motion only, no slice timing
-    # correction or fieldmap), so HighCor can correlate them voxel by voxel.
+    # Resample to the BOLD reference space. The phase wraps, so interpolating it directly
+    # would blend values across 2*pi jumps. Instead, the magnitude and the wrapped phase
+    # are converted to real and imaginary parts, which vary smoothly in space, these are
+    # resampled, and the result is converted back to magnitude and phase.
+    # Both parts go through the same transforms (head motion and fMRIPrep's fieldmap,
+    # without slice-timing correction), so the magnitude and phase stay aligned with each
+    # other, and HighCor can correlate them voxel by voxel. Jacobian modulation scales
+    # both parts alike, so it modulates the magnitude and leaves the phase unchanged.
     to_cartesian = pe.Node(
         PolarToCartesian(),
         name='to_cartesian',
@@ -623,13 +590,13 @@ def init_single_run_wf(bold_file):
 
     real_boldref_wf = _init_resample_wf(
         'real_boldref_wf',
-        motion_correct=True,
-        target='boldref',
+        processing,
+        jacobian=generation.jacobian,
     )
     imaginary_boldref_wf = _init_resample_wf(
         'imaginary_boldref_wf',
-        motion_correct=True,
-        target='boldref',
+        processing,
+        jacobian=generation.jacobian,
     )
     to_polar = pe.Node(
         CartesianToPolar(),
@@ -637,41 +604,29 @@ def init_single_run_wf(bold_file):
         mem_gb=mem_gb['filesize'] * 4,
     )
     workflow.connect([
-        (to_cartesian, real_boldref_wf, [('real', 'inputnode.bold_file')]),
-        (to_cartesian, imaginary_boldref_wf, [('imaginary', 'inputnode.bold_file')]),
-        (real_boldref_wf, to_polar, [('outputnode.bold_file', 'real')]),
-        (imaginary_boldref_wf, to_polar, [('outputnode.bold_file', 'imaginary')]),
+        (to_cartesian, real_boldref_wf, [('real', 'inputnode.bold_minimal')]),
+        (to_cartesian, imaginary_boldref_wf, [('imaginary', 'inputnode.bold_minimal')]),
+        (real_boldref_wf, to_polar, [('outputnode.bold', 'real')]),
+        (imaginary_boldref_wf, to_polar, [('outputnode.bold', 'imaginary')]),
     ])  # fmt:skip
 
-    # Unwrap the resampled phase in space, in boldref space
+    # Unwrap the resampled phase in space, in the BOLD reference space
     unwrap_boldref = _init_unwrap(
         '_boldref',
         phase_from=(to_polar, 'phase'),
         magnitude_from=(to_polar, 'magnitude'),
     )
-    if config.workflow.unwrap_phase:
-        # Unwrap the phase in the run's native space too, for the native-space derivative
-        unwrap_phase = _init_unwrap(
-            '',
-            phase_from=(denoise_buffer, 'phase'),
-            magnitude_from=(stc_buffer, 'bold_file'),
-        )
-
-    # XXX: Maybe move these derivatives to a separate workflow.
-    if config.workflow.retroicor:
-        # Run RETROICOR on the magnitude and phase data
-        # After rescaling + unwrapping
-        # TODO: Load physio data
-        raise NotImplementedError('RETROICOR is not yet implemented.')
 
     if config.workflow.regression_method:
-        # Warp magnitude data to BOLD reference space
+        # Resample the slice-timing corrected magnitude to the BOLD reference space
         mag_boldref_wf = _init_resample_wf(
             'mag_boldref_wf',
-            motion_correct=True,
-            target='boldref',
+            processing,
+            jacobian=generation.jacobian,
         )
-        workflow.connect([(stc_buffer, mag_boldref_wf, [('bold_file', 'inputnode.bold_file')])])
+        workflow.connect([
+            (stc_buffer, mag_boldref_wf, [('bold_file', 'inputnode.bold_minimal')]),
+        ])  # fmt:skip
 
         # Now denoise the BOLD data using phase regression
         phase_regression_wf = init_phase_regression_wf(
@@ -681,9 +636,7 @@ def init_single_run_wf(bold_file):
         workflow.connect([
             (inputnode, phase_regression_wf, [('bold_mask', 'inputnode.bold_mask')]),
             (unwrap_boldref, phase_regression_wf, [('unwrapped', 'inputnode.phase')]),
-            (mag_boldref_wf, phase_regression_wf, [
-                ('outputnode.bold_file', 'inputnode.magnitude'),
-            ]),
+            (mag_boldref_wf, phase_regression_wf, [('outputnode.bold', 'inputnode.magnitude')]),
         ])  # fmt:skip
 
     # Calculate phase jolt, jump, and/or laplacian files.
@@ -717,16 +670,12 @@ def init_single_run_wf(bold_file):
         )
         workflow.connect([(denoise_buffer, calc_laplacian, [('phase', 'in_file')])])
 
-    if config.workflow.gift_dimensionality != 0:
-        # Run GIFT ICA
-        raise NotImplementedError('GIFT ICA is not yet implemented.')
-
     # Estimate respiration from the phase, slice by slice. This needs the slice times,
     # and is meant for multiband data, whose many slice groups per TR sample breathing
     # well above the TR's Nyquist rate.
     respiration = bool(config.workflow.respiration)
     if respiration and not _run_respiration(bold_metadata):
-        config.loggers.workflow.warning(
+        warn_or_raise(
             f'--respiration was requested, but respiration will not be estimated from the '
             f'phase data of {bold_file}, as it needs multiband data with SliceTiming.'
         )
@@ -774,127 +723,65 @@ def init_single_run_wf(bold_file):
         ]),
     ])  # fmt:skip
 
-    # Derivatives in the run's native space (before head-motion correction)
-    # and in boldref space (after head-motion correction)
-    native_buffer = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'jolt',
-                'jump',
-                'laplacian',
-                'unwrapped',
-            ],
-        ),
-        name='native_buffer',
-    )
-    boldref_buffer = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'jolt',
-                'jump',
-                'laplacian',
-                'phaseDenoised',
-                'phaseNoise',
-                'unwrapped',
-            ],
-        ),
-        name='boldref_buffer',
-    )
-    native_derivatives = []
-    boldref_derivatives = []
-    derivative_metadata = {}
-    derivative_nodes = {}
+    # Derivatives computed in the run's native space (before head-motion correction),
+    # as (node, field) pairs. They are phase-derived, so never modulated by the Jacobian.
+    native_derivatives = {}
     if config.workflow.jolt:
-        derivative_nodes['jolt'] = calc_jolt
-        derivative_metadata['jolt'] = {
-            'part': 'phase',
-            'suffix': 'bold',
-        }
+        native_derivatives['jolt'] = (calc_jolt, 'out_file')
 
     if config.workflow.jump:
-        derivative_nodes['jump'] = calc_jump
-        derivative_metadata['jump'] = {
-            'part': 'phase',
-            'suffix': 'bold',
-        }
+        native_derivatives['jump'] = (calc_jump, 'out_file')
 
     if config.workflow.laplacian:
-        derivative_nodes['laplacian'] = calc_laplacian
-        derivative_metadata['laplacian'] = {
-            'part': 'phase',
-            'suffix': 'bold',
-        }
+        native_derivatives['laplacian'] = (calc_laplacian, 'out_file')
 
-    for derivative, node in derivative_nodes.items():
-        native_derivatives.append(derivative)
-        boldref_derivatives.append(derivative)
+    # Derivatives computed in the BOLD reference space
+    boldref_derivatives = {}
+    if config.workflow.regression_method:
+        boldref_derivatives['phaseDenoised'] = (
+            phase_regression_wf,
+            'outputnode.denoised_magnitude',
+        )
+        boldref_derivatives['phaseNoise'] = (phase_regression_wf, 'outputnode.phase')
+
+    derivative_metadata = {
+        'jolt': {'part': 'phase', 'suffix': 'bold'},
+        'jump': {'part': 'phase', 'suffix': 'bold'},
+        'laplacian': {'part': 'phase', 'suffix': 'bold'},
+        'phaseDenoised': {'part': 'mag', 'suffix': 'bold'},
+        'phaseNoise': {'part': 'phase', 'suffix': 'bold'},
+    }
+    derivatives = [*native_derivatives, *boldref_derivatives]
+
+    # Every derivative in the BOLD reference space, for the carpet plots and outputs
+    boldref_buffer = pe.Node(
+        niu.IdentityInterface(fields=list(derivative_metadata)),
+        name='boldref_buffer',
+    )
+    for derivative, (node, field) in native_derivatives.items():
         deriv_boldref_wf = _init_resample_wf(
             f'{derivative}_boldref_wf',
-            motion_correct=True,
-            target='boldref',
+            processing,
+            jacobian=False,
         )
         workflow.connect([
-            (node, native_buffer, [('out_file', derivative)]),
-            (node, deriv_boldref_wf, [('out_file', 'inputnode.bold_file')]),
-            (deriv_boldref_wf, boldref_buffer, [('outputnode.bold_file', derivative)]),
+            (node, deriv_boldref_wf, [(field, 'inputnode.bold_minimal')]),
+            (deriv_boldref_wf, boldref_buffer, [('outputnode.bold', derivative)]),
         ])  # fmt:skip
 
-    if config.workflow.regression_method:
-        boldref_derivatives.append('phaseDenoised')
-        boldref_derivatives.append('phaseNoise')
-        derivative_metadata['phaseDenoised'] = {
-            'part': 'mag',
-            'suffix': 'bold',
-        }
-        derivative_metadata['phaseNoise'] = {
-            'part': 'phase',
-            'suffix': 'bold',
-        }
-        workflow.connect([
-            (phase_regression_wf, boldref_buffer, [
-                ('outputnode.denoised_magnitude', 'phaseDenoised'),
-                ('outputnode.phase', 'phaseNoise'),
-            ]),
-        ])  # fmt:skip
+    for derivative, (node, field) in boldref_derivatives.items():
+        workflow.connect([(node, boldref_buffer, [(field, derivative)])])
 
-    if config.workflow.unwrap_phase:
-        native_derivatives.append('unwrapped')
-        boldref_derivatives.append('unwrapped')
-        derivative_metadata['unwrapped'] = {
-            'part': 'phase',
-            'suffix': 'bold',
-        }
-        workflow.connect([
-            (unwrap_phase, native_buffer, [('unwrapped', 'unwrapped')]),
-            (unwrap_boldref, boldref_buffer, [('unwrapped', 'unwrapped')]),
-        ])  # fmt:skip
-
-    # Sidecar metadata of the derivatives, with the files they derive from as BIDS URIs.
-    # The resampled series add the transforms used to reach each space.
+    # Sidecar metadata of the derivatives, with the files they derive from as BIDS URIs
     dataset_links = getattr(config.execution, 'dataset_links', None) or {}
-
-    def _uris(*keys):
-        return [
-            bids_uri(path, dataset_links)
-            for key in keys
-            for path in listify(functional_cache.get(key) or [])
-        ]
-
     sidecar_base = {
         'RepetitionTime': bold_metadata['RepetitionTime'],
         'EchoTime': bold_metadata.get('EchoTime'),
-        'TaskName': bold_metadata.get('TaskName', entities.get('task')),
+        'TaskName': bold_metadata.get('TaskName', run_inputs.entities.get('task')),
         'SliceTimingCorrected': False,
     }
     sidecar_base = {key: value for key, value in sidecar_base.items() if value is not None}
     derivative_sidecars = {
-        'unwrapped': {
-            'Description': (
-                'Phase unwrapped in space with ROMEO, in radians, '
-                'from the wrapped phase and the magnitude.'
-            ),
-            'Units': 'rad',
-        },
         'jolt': {
             'Description': (
                 'Phase jolt: the L1 norm of the second spatial derivatives of the wrapped '
@@ -925,313 +812,318 @@ def init_single_run_wf(bold_file):
             'Units': 'arbitrary',
         },
     }
-    raw_sources = ['bold_phase_raw']
-    if config.workflow.unwrap_phase or config.workflow.regression_method:
-        raw_sources.append('bold_magnitude_raw')
 
-    def _sidecar(derivative, *transform_keys):
-        if fmapid and 'boldref2anat' in transform_keys:
-            transform_keys = (*transform_keys, 'boldref2fmap', 'fmap_coeff')
+    def _sidecar(derivative, space_plan):
+        """The sidecar of a derivative in one space, with the files it comes from."""
+        sources = [phase_file]
+        if derivative in boldref_derivatives:
+            # Phase regression fits the phase to the magnitude
+            sources.insert(0, bold_file)
+
+        sources.append(run_inputs.hmc)
+        if run_inputs.fmap_id:
+            sources += [run_inputs.run2fmap, *listify(run_inputs.fieldmap['coeffs'])]
+
+        if space_plan.kind != 'func':
+            sources += list(run_inputs.coreg_chain)
+
+        if space_plan.kind == 'template':
+            sources.append(space_plan.anat2std)
 
         return {
             **derivative_sidecars[derivative],
             **sidecar_base,
-            'Sources': _uris(*raw_sources, 'bold_hmc', *transform_keys),
+            'Sources': [bids_uri(path, dataset_links) for path in sources],
         }
 
-    for boldref_derivative in boldref_derivatives:
-        # Carpet plot
-        deriv_carpetplot_wf = init_carpetplot_wf(
-            mem_gb=mem_gb['resampled'],
-            metadata=bold_metadata,
-            cifti_output=config.workflow.cifti_output,
-            name=f'{boldref_derivative}_carpet_wf',
+    # Carpet plots of the derivatives in the BOLD reference space. fMRIPrep's
+    # MNI152NLin2009cAsym segmentation is warped there with the inverse of its
+    # coregistration and normalization transforms.
+    std2anat = collect_std2anat(datasets, run_inputs.entities) if derivatives else None
+    missing = [
+        name
+        for name, value in (
+            ('confounds', run_inputs.confounds),
+            ('coregistration transforms', run_inputs.coreg_chain),
+            (f'{CARPET_TEMPLATE}-to-anatomical transform', std2anat),
         )
-        deriv_carpetplot_wf.inputs.inputnode.desc = f'{boldref_derivative}Carpetplot'
-        deriv_carpetplot_wf.inputs.inputnode.dummy_scans = skip_vols
-        workflow.connect([
-            (inputnode, deriv_carpetplot_wf, [
-                ('bold_mask', 'inputnode.bold_mask'),
-                ('boldref2anat_xfm', 'inputnode.boldref2anat_xfm'),
-                ('mni2009c2anat_xfm', 'inputnode.std2anat_xfm'),
-                # fMRIPrep's confounds, for the motion traces
-                ('confounds', 'inputnode.confounds_file'),
-            ]),
-            (boldref_buffer, deriv_carpetplot_wf, [(boldref_derivative, 'inputnode.bold')]),
-        ])  # fmt:skip
-
-    if nonstd_spaces.intersection(('func', 'run', 'bold', 'boldref', 'sbref')):
-        # Write out derivatives that are already in boldref space
-        for boldref_derivative in boldref_derivatives:
-            ds_deriv_boldref = pe.Node(
-                DerivativesDataSink(
-                    desc=boldref_derivative,
-                    compress=True,
-                    meta_dict=_sidecar(boldref_derivative),
-                    **derivative_metadata[boldref_derivative],
-                ),
-                name=f'ds_{boldref_derivative}_boldref',
-            )
-            workflow.connect([
-                (boldref_buffer, ds_deriv_boldref, [(boldref_derivative, 'in_file')]),
-            ])  # fmt:skip
-
-    from_boldref = sorted(set(boldref_derivatives) - set(native_derivatives))
-    if nonstd_spaces.intersection(('anat', 'T1w')):
-        # Warp derivatives from native space to anat space in one shot
-        for native_derivative in native_derivatives:
-            native_anat_wf = _init_resample_wf(
-                f'{native_derivative}_anat_wf',
-                motion_correct=True,
-                target='anat',
-                intensity=derivative_metadata[native_derivative]['part'] == 'mag',
-            )
-            workflow.connect([
-                (native_buffer, native_anat_wf, [(native_derivative, 'inputnode.bold_file')]),
-            ])  # fmt:skip
-
-            ds_deriv_anat = pe.Node(
-                DerivativesDataSink(
-                    desc=native_derivative,
-                    space='T1w',
-                    compress=True,
-                    meta_dict=_sidecar(native_derivative, 'boldref2anat'),
-                    **derivative_metadata[native_derivative],
-                ),
-                name=f'ds_{native_derivative}_anat',
-            )
-            workflow.connect([
-                (native_anat_wf, ds_deriv_anat, [('outputnode.bold_file', 'in_file')]),
-            ])  # fmt:skip
-
-        # For derivatives that are only available in boldref space, warp them to anat space
-        for boldref_derivative in from_boldref:
-            boldref_anat_wf = _init_resample_wf(
-                f'{boldref_derivative}_anat_wf',
-                motion_correct=False,
-                target='anat',
-                intensity=derivative_metadata[boldref_derivative]['part'] == 'mag',
-            )
-            workflow.connect([
-                (boldref_buffer, boldref_anat_wf, [(boldref_derivative, 'inputnode.bold_file')]),
-            ])  # fmt:skip
-
-            ds_deriv_anat = pe.Node(
-                DerivativesDataSink(
-                    desc=boldref_derivative,
-                    space='T1w',
-                    compress=True,
-                    meta_dict=_sidecar(boldref_derivative, 'boldref2anat'),
-                    **derivative_metadata[boldref_derivative],
-                ),
-                name=f'ds_{boldref_derivative}_anat',
-            )
-            workflow.connect([
-                (boldref_anat_wf, ds_deriv_anat, [('outputnode.bold_file', 'in_file')]),
-            ])  # fmt:skip
-
-    if spaces.cached.get_spaces(nonstandard=False, dim=(3,)) and boldref_derivatives:
-        template_iterator_wf = init_template_iterator_wf(
-            spaces=spaces,
-            sloppy=config.execution.sloppy,
+        if not value
+    ]
+    if derivatives and missing:
+        warn_or_raise(
+            f'No carpet plots of the derivatives of {Path(bold_file).name}: '
+            f'fMRIPrep wrote no {", ".join(missing)}.'
         )
-        template_iterator_wf.inputs.inputnode.template = functional_cache['outputspaces']
-        template_iterator_wf.inputs.inputnode.anat2std_xfm = functional_cache[
-            'anat2outputspaces_xfm'
-        ]
-
-        # Warp derivatives from native space to standard spaces in one shot,
-        # and derivatives that are only available in boldref space from there
-        to_std = [(derivative, native_buffer, True) for derivative in native_derivatives]
-        to_std += [(derivative, boldref_buffer, False) for derivative in from_boldref]
-        for derivative, buffer, motion_correct in to_std:
-            deriv_std_wf = _init_resample_wf(
-                f'{derivative}_std_wf',
-                motion_correct=motion_correct,
-                target='std',
-                intensity=derivative_metadata[derivative]['part'] == 'mag',
+    elif derivatives:
+        coreg_chain = list(run_inputs.coreg_chain)
+        for derivative in derivatives:
+            deriv_carpetplot_wf = init_carpetplot_wf(
+                mem_gb=mem_gb['resampled'],
+                metadata=bold_metadata,
+                name=f'{derivative}_carpet_wf',
             )
+            deriv_carpetplot_wf.inputs.inputnode.desc = f'{derivative}Carpetplot'
+            deriv_carpetplot_wf.inputs.inputnode.dummy_scans = skip_vols
+            deriv_carpetplot_wf.inputs.inputnode.transforms = [*coreg_chain, std2anat]
+            deriv_carpetplot_wf.inputs.inputnode.invert_transform_flags = [
+                *([True] * len(coreg_chain)),
+                False,
+            ]
             workflow.connect([
-                (template_iterator_wf, deriv_std_wf, [
-                    ('outputnode.std_t1w', 'inputnode.target_ref_file'),
-                    ('outputnode.std_mask', 'inputnode.target_mask'),
-                    ('outputnode.anat2std_xfm', 'inputnode.anat2std_xfm'),
-                    ('outputnode.resolution', 'inputnode.resolution'),
+                (inputnode, deriv_carpetplot_wf, [
+                    ('bold_mask', 'inputnode.bold_mask'),
+                    # fMRIPrep's confounds, for the motion traces
+                    ('confounds', 'inputnode.confounds_file'),
                 ]),
-                (buffer, deriv_std_wf, [(derivative, 'inputnode.bold_file')]),
+                (boldref_buffer, deriv_carpetplot_wf, [(derivative, 'inputnode.bold')]),
             ])  # fmt:skip
 
-            # The transform to each standard space is only known per iteration
-            std_sidecar = pe.Node(
-                niu.Function(
-                    function=_add_sources,
-                    input_names=['meta', 'sources', 'dataset_links'],
-                    output_names=['meta'],
-                ),
-                name=f'{derivative}_std_sidecar',
-                run_without_submitting=True,
-            )
-            std_sidecar.inputs.meta = _sidecar(derivative, 'boldref2anat')
-            std_sidecar.inputs.dataset_links = {k: str(v) for k, v in dataset_links.items()}
-            ds_deriv_std = pe.Node(
+    # Write out the derivatives in every output space
+    for space_plan in plan.outputs:
+        slug = space_slug(space_plan)
+        for derivative in derivatives:
+            if space_plan.kind == 'func':
+                # Already in the BOLD reference space
+                source = (boldref_buffer, derivative)
+            elif derivative in native_derivatives:
+                # From the run's native space, in one step
+                deriv_space_wf = _init_resample_wf(
+                    f'{derivative}_{slug}_wf',
+                    space_plan,
+                    jacobian=False,
+                )
+                node, field = native_derivatives[derivative]
+                workflow.connect([(node, deriv_space_wf, [(field, 'inputnode.bold_minimal')])])
+                source = (deriv_space_wf, 'outputnode.bold')
+            else:
+                # From the BOLD reference space, where head motion and distortions
+                # have been corrected
+                target = _target_grid(space_plan)
+                deriv_space_wf = init_boldref_warp_wf(
+                    plan=space_plan,
+                    target=target,
+                    run_inputs=run_inputs,
+                    mem_gb=estimate_resample_mem_gb(
+                        bold_shape,
+                        target_shape(target, run_inputs.boldrefs['run']),
+                    ),
+                    name=f'{derivative}_{slug}_wf',
+                )
+                workflow.connect([
+                    (boldref_buffer, deriv_space_wf, [(derivative, 'inputnode.in_file')]),
+                ])  # fmt:skip
+                source = (deriv_space_wf, 'outputnode.out_file')
+
+            ds_deriv = pe.Node(
                 DerivativesDataSink(
                     desc=derivative,
                     compress=True,
+                    meta_dict=_sidecar(derivative, space_plan),
+                    **space_plan.entities,
                     **derivative_metadata[derivative],
                 ),
-                name=f'ds_{derivative}_std',
+                name=f'ds_{derivative}_{slug}',
             )
-            workflow.connect([
-                (template_iterator_wf, std_sidecar, [('outputnode.anat2std_xfm', 'sources')]),
-                (std_sidecar, ds_deriv_std, [('meta', 'meta_dict')]),
-                (template_iterator_wf, ds_deriv_std, [
-                    ('outputnode.space', 'space'),
-                    ('outputnode.resolution', 'res'),
-                    ('outputnode.cohort', 'cohort'),
-                ]),
-                (deriv_std_wf, ds_deriv_std, [('outputnode.bold_file', 'in_file')]),
-            ])  # fmt:skip
-
-    if freesurfer_spaces:
-        ...
-
-    if config.workflow.cifti_output:
-        ...
+            workflow.connect([(source[0], ds_deriv, [(source[1], 'in_file')])])
 
     workflow.__desc__ = _run_description(
         denoise_method=config.workflow.thermal_denoise_method,
-        slice_timing=run_stc,
-        fieldmap=fmapid,
-        jacobian=bool(fieldmap and fieldmap['jacobian']),
+        slice_timing=stc.tzero if stc.apply else None,
+        stc_source=stc.source,
+        fieldmap=run_inputs.fmap_id,
+        jacobian=generation.jacobian,
         multiecho=multiecho,
         # The phase is always unwrapped, as the confounds are computed from it;
-        # --unwrap only controls whether the unwrapped phase is written out.
+        # --unwrap would only control whether the unwrapped phase is written out.
         unwrap=True,
         laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
-        spaces=[
-            *(
-                ['the BOLD reference space']
-                if nonstd_spaces & {'func', 'run', 'bold', 'boldref', 'sbref'}
-                else []
-            ),
-            *(['the anatomical (T1w) space'] if nonstd_spaces & {'anat', 'T1w'} else []),
-            *spaces.get_spaces(nonstandard=False, dim=(3,)),
-        ],
+        spaces=[_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
     )
 
-    # Fill-in datasinks seen so far
-    for node in workflow.list_node_names():
-        if node.split('.')[-1].startswith('ds_'):
-            workflow.get_node(node).inputs.base_directory = config.execution.output_dir
-            workflow.get_node(node).inputs.source_file = bold_file
+    return clean_datasinks(workflow, source_file=bold_file)
 
+
+def _check_unsupported_options():
+    """Refuse the options that are accepted, but not implemented yet."""
+    if config.workflow.retroicor:
+        raise NotImplementedError('RETROICOR (--retroicor) is not yet implemented.')
+
+    if config.workflow.unwrap_phase:
+        raise NotImplementedError(
+            'Writing out unwrapped phase data (--unwrap) is not yet implemented: ROMEO does '
+            'not unwrap single-echo phase data reliably enough. It will be available with '
+            'multi-echo support. The phase is still unwrapped internally, for the confounds '
+            'and phase regression.'
+        )
+
+    if config.workflow.gift_dimensionality:
+        raise NotImplementedError('GIFT ICA (--gift-dimensionality) is not yet implemented.')
+
+    if config.workflow.cifti_output:
+        raise NotImplementedError(
+            f'CIFTI outputs (--cifti-output {config.workflow.cifti_output}) are not '
+            'implemented: fMRIPost-Phase computes its derivatives from the raw magnitude '
+            'and phase data, and cannot sample them on the cortical surface, as fMRIPrep '
+            'does for its CIFTI outputs (whose BOLD series has no phase). Remove '
+            '--cifti-output, and request volumetric output spaces with --output-spaces.'
+        )
+
+
+def init_magnitude_stc_wf(*, metadata, stc, skip_vols, name='mag_stc_wf'):
+    """Slice-timing correct the magnitude series, as fMRIPrep corrected the run.
+
+    This mirrors fMRIPrep's ``init_bold_stc_wf`` (``fmriprep/workflows/bold/stc.py``),
+    with the reference time and slice times of fMRIPrep's processing of the run, or of
+    ``--force slicetiming`` (see :func:`~fmripost_phase.utils.planning.resolve_stc`),
+    instead of fMRIPrep's configuration.
+
+    Parameters
+    ----------
+    metadata : :obj:`dict`
+        Metadata of the raw magnitude series.
+    stc : :obj:`~fmripost_phase.utils.planning.StcDecision`
+        Slice-timing decision of the run, which must apply the correction.
+    skip_vols : :obj:`int`
+        Initial volumes 3dTshift ignores, as fMRIPrep passed them.
+
+    Inputs
+    ------
+    bold_file
+        Magnitude series.
+
+    Outputs
+    -------
+    stc_file
+        Slice-timing corrected magnitude series.
+    """
+    from fmriprep.workflows.bold.stc import TShift
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+    from niworkflows.interfaces.header import CopyXForm
+
+    if not stc.apply:
+        raise ValueError('The slice-timing decision does not apply the correction.')
+
+    if skip_vols is None:
+        raise ValueError('Slice-timing correction requires the number of dummy scans.')
+
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(niu.IdentityInterface(fields=['bold_file']), name='inputnode')
+    outputnode = pe.Node(niu.IdentityInterface(fields=['stc_file']), name='outputnode')
+
+    slice_timing_correction = pe.Node(
+        TShift(
+            outputtype='NIFTI_GZ',
+            tr=f'{metadata["RepetitionTime"]}s',
+            slice_timing=list(stc.slice_timing),
+            slice_encoding_direction=metadata.get('SliceEncodingDirection', 'k'),
+            tzero=stc.tzero,
+            ignore=skip_vols,
+        ),
+        name='slice_timing_correction',
+    )
+    copy_xform = pe.Node(CopyXForm(), name='copy_xform', mem_gb=0.1)
+    workflow.connect([
+        (inputnode, slice_timing_correction, [('bold_file', 'in_file')]),
+        (slice_timing_correction, copy_xform, [('out_file', 'in_file')]),
+        (inputnode, copy_xform, [('bold_file', 'hdr_file')]),
+        (copy_xform, outputnode, [('out_file', 'stc_file')]),
+    ])  # fmt:skip
     return workflow
 
 
-def _find_fieldmap(boldref2fmap, subject, session):
-    """Find the fieldmap that *fMRIPrep* used to correct a run's distortions.
+def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_warp_wf'):
+    """Resample a series of the run's BOLD reference space into another output space.
 
-    *fMRIPrep* writes a transform from the run's BOLD reference to the fieldmap
-    (``from-boldref_to-<fmapid>``) only for runs it corrected with that fieldmap,
-    so the transform names the fieldmap to collect from the derivatives.
+    The series is resampled in one step (cubic B-spline) with *nipost*, with fMRIPrep's
+    coregistration transforms and, for templates, its anatomical-to-template transform.
+    Head motion and susceptibility distortions were corrected when the series was
+    resampled into the BOLD reference space, so neither is applied again.
 
-    Returns ``None`` if the run was not corrected (or ``--ignore fieldmaps`` is set),
-    and otherwise a dictionary with the fieldmap's ID, its B-spline coefficients,
-    and whether *fMRIPrep* would modulate the corrected magnitude by the Jacobian
-    of the distortion (by default, only for PEPOLAR fieldmaps).
+    Parameters
+    ----------
+    plan : :obj:`~fmripost_phase.utils.planning.SpacePlan`
+        The plan of the output space (an anatomical or template space).
+    target : :obj:`~fmripost_phase.workflows.resampling.TargetGrid`
+        The grid of the output space
+        (see :func:`~fmripost_phase.workflows.resampling.get_target_grid`).
+    run_inputs : :obj:`~fmripost_phase.utils.collect.RunInputs`
+        The run's collected derivatives.
+    mem_gb : :obj:`float`
+        Memory estimate of the resampling node.
+
+    Inputs
+    ------
+    in_file
+        Series in the run's BOLD reference space.
+
+    Outputs
+    -------
+    out_file
+        Series in the output space.
     """
-    from bids.layout import parse_file_entities
-    from bids.utils import listify
-    from fmriprep.utils.bids import collect_fmap_derivatives
-    from sdcflows.fieldmaps import EstimatorType
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    if not boldref2fmap or 'fieldmaps' in config.workflow.ignore:
-        return None
+    from fmripost_phase.interfaces.nipost import NiPostResampleImage
 
-    fmapid = parse_file_entities(boldref2fmap)['to']
-    derivatives = list(config.execution.derivatives.values())
-    # Look for the fieldmap in the run's session first, then at the subject level
-    found = {}
-    for fmap_session in dict.fromkeys([session, None]):
-        found = collect_fmap_derivatives(derivatives, subject, fmap_session).get(fmapid, {})
-        if found.get('coeffs'):
-            break
+    if plan.kind == 'func':
+        raise ValueError(f'{plan.key} is the BOLD reference space: there is nothing to resample.')
 
-    if not found.get('coeffs'):
-        raise ValueError(
-            f'fMRIPrep corrected the distortions of the run with fieldmap {fmapid} '
-            f'({boldref2fmap}), but its B-spline coefficients '
-            f'(sub-{subject}_*fmapid-{fmapid}_desc-coeff_fieldmap.nii.gz) were not found '
-            'in the derivatives. Use --ignore fieldmaps to skip distortion correction.'
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(niu.IdentityInterface(fields=['in_file']), name='inputnode')
+    outputnode = pe.Node(niu.IdentityInterface(fields=['out_file']), name='outputnode')
+
+    transforms = list(run_inputs.coreg_chain)
+    if plan.kind == 'template':
+        transforms.append(plan.anat2std)
+
+    resample = pe.Node(
+        NiPostResampleImage(transforms=transforms, order=3, output_dtype='float32'),
+        name='resample',
+        mem_gb=mem_gb,
+    )
+    if target.keep_native:
+        from niworkflows.interfaces.nibabel import GenerateSamplingReference
+
+        # As fMRIPrep's init_bold_volumetric_resample_wf, for native-resolution outputs
+        gen_ref = pe.Node(
+            GenerateSamplingReference(
+                fixed_image=target.fixed_image,
+                moving_image=run_inputs.boldrefs['run'],
+                keep_native=True,
+            ),
+            name='gen_ref',
+            mem_gb=0.3,
         )
+        if target.fov_mask:
+            gen_ref.inputs.fov_mask = target.fov_mask
 
-    # fMRIPrep's default: modulate by the Jacobian only for PEPOLAR fieldmaps
-    jacobian = False
-    if 'fmap-jacobian' not in config.workflow.ignore:
-        method = _fieldmap_method(found.get('fieldmap'))
-        if method is None:
-            config.loggers.workflow.warning(
-                f'The estimation method of fieldmap {fmapid} could not be determined from '
-                'the RawSources of its sidecar, so the magnitude-derived series will not '
-                'be modulated by the Jacobian of the distortion.'
-            )
+        workflow.connect([(gen_ref, resample, [('out_file', 'target_ref')])])
+    else:
+        resample.inputs.target_ref = target.fixed_image
 
-        jacobian = method == EstimatorType.PEPOLAR
-
-    return {'id': fmapid, 'coeffs': listify(found['coeffs']), 'jacobian': jacobian}
+    workflow.connect([
+        (inputnode, resample, [('in_file', 'in_file')]),
+        (resample, outputnode, [('out_file', 'out_file')]),
+    ])  # fmt:skip
+    return workflow
 
 
-def _fieldmap_method(fieldmap):
-    """The SDCFlows estimation method of a fieldmap, from the raw files it was estimated from.
+def _space_name(space_plan):
+    """Name an output space in the methods boilerplate.
 
-    SDCFlows lists those files (without the anatomical images of fieldmap-less estimation)
-    in the ``RawSources`` of the fieldmap's sidecar.
-    Their suffix sets the method, as when SDCFlows finds the estimators,
-    except that a single BOLD-like series can only be fieldmap-less (SyN) estimation,
-    as PEPOLAR estimation needs at least two phase-encoding directions.
-
-    >>> import json, tempfile
-    >>> from pathlib import Path
-    >>> tmp = Path(tempfile.mkdtemp())
-    >>> def method(*sources):
-    ...     (tmp / 'f_fieldmap.json').write_text(json.dumps({'RawSources': list(sources)}))
-    ...     return _fieldmap_method(str(tmp / 'f_fieldmap.nii.gz')).name
-    >>> method('bids:raw:sub-01/fmap/sub-01_dir-AP_epi.nii.gz', 'sub-01_dir-PA_epi.nii.gz')
-    'PEPOLAR'
-    >>> method('sub-01/fmap/sub-01_phasediff.nii.gz', 'sub-01/fmap/sub-01_magnitude1.nii.gz')
-    'PHASEDIFF'
-    >>> method('sub-01/func/sub-01_task-rest_bold.nii.gz')
-    'ANAT'
-    >>> _fieldmap_method(None) is None
-    True
+    >>> from fmripost_phase.utils.planning import SpacePlan
+    >>> _space_name(SpacePlan('func', {}, 'generate', 'func'))
+    'the BOLD reference space'
+    >>> _space_name(SpacePlan('MNI152NLin6Asym', {'res': '2'}, 'generate', 'template'))
+    'MNI152NLin6Asym:res-2'
     """
-    import json
-    from pathlib import Path
+    if space_plan.kind == 'func':
+        return 'the BOLD reference space'
 
-    from sdcflows.fieldmaps import MODALITIES, EstimatorType
+    if space_plan.kind == 'anat':
+        return 'the anatomical (T1w) space'
 
-    if not fieldmap:
-        return None
-
-    sidecar = Path(str(fieldmap).removesuffix('.gz').removesuffix('.nii') + '.json')
-    if not sidecar.exists():
-        return None
-
-    sources = json.loads(sidecar.read_text()).get('RawSources') or []
-    suffixes = {Path(str(source)).name.split('.')[0].rpartition('_')[-1] for source in sources}
-    methods = {MODALITIES[suffix] for suffix in suffixes if suffix in MODALITIES}
-    if EstimatorType.PHASEDIFF in methods:
-        # Phase-difference fieldmaps come with their magnitude images
-        return EstimatorType.PHASEDIFF
-
-    if len(methods) != 1:
-        return None
-
-    method = methods.pop()
-    if method == EstimatorType.PEPOLAR and len(sources) < 2:
-        return EstimatorType.ANAT
-
-    return method
+    return space_plan.key
 
 
 def _oxford_join(items):
@@ -1260,20 +1152,26 @@ def _run_description(
     spaces,
     fieldmap=None,
     jacobian=False,
+    stc_source=None,
 ):
     """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
-    >>> text = _run_description(None, False, False, True, ['jolt'], ['MNI152NLin6Asym'])
+    ``slice_timing`` is the reference time of the slice-timing correction of the
+    magnitude, in seconds, or ``None`` if it was not corrected.
+
+    >>> text = _run_description(None, None, False, True, ['jolt'], ['MNI152NLin6Asym'])
     >>> 'ROMEO' in text and 'LayNii' in text and 'svht_denoise' not in text
     True
-    >>> 'svht_denoise' in _run_description('svht', False, False, True, [], [])
+    >>> 'svht_denoise' in _run_description('svht', None, False, True, [], [])
     True
     >>> len(text.strip().split('\\n\\n'))
     5
-    >>> 'fieldmap' in text
+    >>> 'fieldmap' in text or 'head-motion,\\ncoregistration' not in text
     False
-    >>> sdc = _run_description(None, False, False, True, ['jolt'], ['T1w'], 'auto00000')
+    >>> sdc = _run_description(None, None, False, True, ['jolt'], ['T1w'], 'auto00000', True)
     >>> 'fieldmap auto00000' in sdc and 'Jacobian' in sdc
+    True
+    >>> '0.75s' in _run_description(None, 0.75, False, True, [], [], stc_source='sidecars')
     True
     """
     paragraphs = []
@@ -1292,18 +1190,32 @@ against a noise level estimated with the median estimator of @gavish2014, and av
 the overlapping patch estimates [@manjon2013].
 The denoised real and imaginary parts were converted back to magnitude and phase."""
 
-    if slice_timing:
-        prep += """
-The magnitude data were slice-time corrected with *3dTshift* from AFNI [@afni]."""
+    if slice_timing is not None:
+        reason = {
+            'force': 'as requested with `--force slicetiming`',
+            'fmriprep defaults': "following *fMRIPrep*'s default behavior",
+        }.get(stc_source, 'as *fMRIPrep* had corrected the BOLD series')
+        prep += f"""
+The magnitude data were slice-time corrected to {slice_timing:0.3g}s with *3dTshift*
+from AFNI [@afni], {reason}."""
 
     paragraphs.append(prep)
 
-    paragraphs.append("""\
+    resampling = """\
 To bring the data to the BOLD reference space without interpolating across phase wraps,
 the magnitude and (wrapped) phase data were converted to real and imaginary parts.
-These were resampled in a single interpolation step (cubic B-spline), using the
-head-motion transforms estimated by *fMRIPrep* [@fmriprep1; @fmriprep2], and converted
-back to magnitude and phase.""")
+These were resampled in a single interpolation step (cubic B-spline) with *nipost*,
+using the head-motion transforms estimated by *fMRIPrep* [@fmriprep1; @fmriprep2]"""
+    if fieldmap:
+        resampling += f"""
+and correcting susceptibility distortions with the fieldmap {fieldmap} estimated by
+*fMRIPrep*, as for its preprocessed BOLD series"""
+        if jacobian:
+            resampling += """
+(with Jacobian modulation, which scales the magnitude and leaves the phase unchanged)"""
+
+    resampling += ', and converted back to magnitude and phase.'
+    paragraphs.append(resampling)
 
     if unwrap:
         if multiecho:
@@ -1329,23 +1241,18 @@ back to magnitude and phase.""")
         )
 
     if spaces:
+        sdc = ', susceptibility distortion correction,' if fieldmap else ','
         resampling = f"""\
-The derivatives were resampled to {_oxford_join(spaces)} in a single interpolation step,
-using the head-motion, coregistration, and spatial normalization transforms
-estimated by *fMRIPrep* [@fmriprep1; @fmriprep2]."""
+The derivatives were written in {_oxford_join(spaces)}.
+Derivatives computed from the data before head-motion correction were resampled to each
+space in a single interpolation step with *nipost*, combining the head-motion{sdc}
+coregistration, and spatial normalization transforms estimated by *fMRIPrep*, as each
+space requires; derivatives computed in the BOLD reference space were resampled from
+there with the coregistration and spatial normalization transforms."""
         if fieldmap:
-            resampling += f"""
-Outside of the BOLD reference space, this step also corrected susceptibility distortions
-with the fieldmap {fieldmap} estimated by *fMRIPrep*, as the BOLD reference
-that *fMRIPrep* registered to the anatomical image had been corrected with it.
+            resampling += """
 The phase-derived maps were not modulated by the Jacobian of the distortion,
-as they do not measure signal intensity"""
-            if jacobian:
-                resampling += '; the magnitude-derived series were.'
-            else:
-                resampling += (
-                    ', and neither were the magnitude-derived series, following *fMRIPrep*.'
-                )
+as they do not measure signal intensity."""
 
         paragraphs.append(resampling)
 
@@ -1379,53 +1286,3 @@ def _run_respiration(metadata):
         return metadata['MultibandAccelerationFactor'] > 1
 
     return len({round(float(t), 4) for t in slice_timing}) < len(slice_timing)
-
-
-def _add_sources(meta, sources, dataset_links):
-    """Append files, as BIDS URIs, to the ``Sources`` of a sidecar dictionary."""
-    from bids.utils import listify
-
-    from fmripost_phase.utils.bids import bids_uri
-
-    meta = dict(meta)
-    meta['Sources'] = list(meta.get('Sources', [])) + [
-        bids_uri(source, dataset_links) for source in listify(sources)
-    ]
-    return meta
-
-
-def get_nss(confounds_file):
-    """Get number of non-steady state volumes.
-
-    Parameters
-    ----------
-    confounds_file : :obj:`str`
-        Path to the confounds file.
-
-    Returns
-    -------
-    :obj:`int`
-        Number of non-steady state volumes.
-
-    Notes
-    -----
-    This function assumes that all non-steady state volumes are contiguous,
-    and that the non-steady state outlier columns are named `non_steady_state_outlier*`.
-    """
-    import numpy as np
-    import pandas as pd
-
-    df = pd.read_table(confounds_file)
-
-    nss_cols = [c for c in df.columns if c.startswith('non_steady_state_outlier')]
-
-    dummy_scans = 0
-    if nss_cols:
-        initial_volumes_df = df[nss_cols]
-        dummy_scans = np.any(initial_volumes_df.to_numpy(), axis=1)
-        dummy_scans = np.where(dummy_scans)[0]
-
-        # reasonably assumes all NSS volumes are contiguous
-        dummy_scans = int(dummy_scans[-1] + 1)
-
-    return dummy_scans
