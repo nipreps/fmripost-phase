@@ -78,6 +78,28 @@ RUN mkdir /opt/workbench && \
     rm -rf /opt/workbench/libs_linux64_software_opengl /opt/workbench/plugins_linux64 && \
     strip --remove-section=.note.ABI-tag /opt/workbench/libs_linux64/libQt5Core.so.5
 
+# ROMEO (phase unwrapping), compiled with its own Julia runtime
+FROM downloader AS romeo
+ARG ROMEO_VERSION=3.2.8
+RUN mkdir -p /opt/romeo \
+    && curl -fsSL --retry 5 \
+         "https://github.com/korbinian90/ROMEO/releases/download/v${ROMEO_VERSION}/romeo_linux_${ROMEO_VERSION}.tar.gz" \
+    | tar -xz -C /opt/romeo --strip-components 1 \
+    && /opt/romeo/bin/romeo --version
+
+# LayNii (phase jolt, jump and Laplacian)
+FROM downloader AS laynii
+ARG LAYNII_VERSION=2.10.0
+RUN curl -fsSL --retry 5 -o /tmp/laynii.zip \
+         "https://github.com/layerfMRI/LAYNII/releases/download/v${LAYNII_VERSION}/LayNii_v${LAYNII_VERSION}_Linux64.zip" \
+    && mkdir -p /tmp/laynii /opt/laynii \
+    && unzip -q /tmp/laynii.zip -d /tmp/laynii \
+    # Keep only the programs that fMRIPost-Phase uses
+    && find /tmp/laynii -type f \( -name LN2_PHASE_JOLT -o -name LN2_PHASE_LAPLACIAN -o -name LICENSE \) \
+         -exec cp {} /opt/laynii/ \; \
+    && chmod +x /opt/laynii/LN2_PHASE_JOLT /opt/laynii/LN2_PHASE_LAPLACIAN \
+    && rm -rf /tmp/laynii /tmp/laynii.zip
+
 #
 # Pre-fetch templates
 #
@@ -176,6 +198,13 @@ RUN apt-get update -qq \
 # Install files from stages
 COPY --from=afni /opt/afni-latest /opt/afni-latest
 COPY --from=workbench /opt/workbench /opt/workbench
+COPY --from=romeo /opt/romeo /opt/romeo
+COPY --from=laynii /opt/laynii /opt/laynii
+
+# ROMEO and LayNii config
+# /opt/romeo/bin also holds ROMEO's own julia (1.7); the conda environment, which has the
+# julia that warpkit uses, must stay ahead of it in PATH (it is prepended again below).
+ENV PATH="/opt/romeo/bin:/opt/laynii:$PATH"
 
 # AFNI config
 ENV PATH="/opt/afni-latest:$PATH" \
