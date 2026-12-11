@@ -8,31 +8,70 @@ sections:
 - name: Functional
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
-  - bids: {datatype: figures, desc: summary, suffix: bold}
-  - bids: {datatype: figures, desc: validation, suffix: bold}
-  - bids: {datatype: figures, desc: phase, suffix: bold}
-  - bids: {datatype: figures, desc: metrics, suffix: bold}
-  - bids: {datatype: figures, desc: coreg, suffix: bold}
-    caption: This panel shows the alignment of the reference EPI (BOLD) image to the
-      anatomical (T1-weighted) image.
-      The reference EPI has been contrast enhanced and susceptibility-distortion
-      corrected (if applicable) for improved anatomical fidelity.
-      The anatomical image has been resampled into EPI space, as well as the
-      anatomical white matter mask, which appears as a red contour.
-    static: false
-    subtitle: Alignment of functional and anatomical MRI data (coregistration)
-  - bids: {datatype: figures, desc: preprocCarpetplot, suffix: bold}
-    title: Preprocessed BOLD
-  - bids: {datatype: figures, desc: nonaggrCarpetplot, suffix: bold}
-    title: Non-Aggressively Denoised BOLD
-  - bids: {datatype: figures, desc: aggrCarpetplot, suffix: bold}
-    title: Aggressively Denoised BOLD
-  - bids: {datatype: figures, desc: orthaggrCarpetplot, suffix: bold}
-    title: Othogonalized Aggressively Denoised BOLD
+  - bids: {datatype: figures, desc: thermalnoise, suffix: bold}
+    subtitle: Thermal noise removed with svht_denoise
+    caption: The noise level (standard deviation) that svht_denoise estimated in each
+      voxel, and the number of components it retained there, each averaged over the real
+      and imaginary parts, which were denoised separately. The noise level should be
+      smooth, rising where the coil sensitivity falls, and the number of components
+      should be small compared with the number of volumes. This figure is only produced
+      with --thermal-denoise-method svht.
+  - bids: {datatype: figures, desc: rois, suffix: bold}
+    subtitle: Brain mask and HighCor regions of interest
+    caption: The HighCor voxels (cyan, filled) are the 2% of the brain-mask voxels (red
+      contour) whose magnitude and phase time series are the most correlated
+      (Curtis and Menon, 2014). Motion, cardiac and respiratory effects, and flow in
+      large veins change both the magnitude and the phase, so these voxels mostly hold
+      confounds; they often lie near the ventricles, in large veins, and at the edge
+      of the brain. The title gives the number of voxels and the fraction of them
+      within 2 voxels of the edge of the mask.
+  - bids: {datatype: figures, desc: highcorvar, suffix: bold}
+    subtitle: Variance explained by the HighCor components
+    caption: The cumulative variance of the magnitude in the HighCor voxels explained by
+      the first k HighCor components, with k on a log scale. The dots mark the number of
+      components needed to explain 50, 80, and 90 percent of the variance, and the
+      dashed line the number retained as confounds (those needed for 80% of the
+      variance, as in Curtis and Menon, 2014, up to 15; or all of them, with
+      --return-all-components).
+  - bids: {datatype: figures, desc: respiration, suffix: bold}
+    subtitle: Respiration estimated from the phase
+    caption: The respiratory waveform estimated from the phase, slice by slice, without a
+      respiration belt. From the top - the whole run, with the averages over each volume
+      that form the phase_resp confound; a 60 s excerpt showing the samples at the
+      slice-group times, which resolve breathing faster than the Nyquist rate of the TR;
+      the spectrum, with the breathing rate and the TR's Nyquist rate, and the
+      respiration variation (the phase_resp_rv confound); and quality in 60 s windows.
+      The split-half |r| correlates the waveforms fitted to the two halves of the brain;
+      below 0.95 (dotted line), the waveform is unreliable. The spectral peak fraction is
+      low when breathing is irregular, so that the breathing rate is uncertain. The title
+      says whether the run passed the reliability checks (split-half |r| of at least 0.95
+      and a one-signed spatial pattern). This figure is only produced with --respiration,
+      for multiband data with SliceTiming.
+  - bids: {datatype: figures, desc: unwrappedCarpetplot, suffix: bold}
+    subtitle: Unwrapped phase
+    caption: Carpet plot of the phase after unwrapping with ROMEO. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: joltCarpetplot, suffix: bold}
+    subtitle: Phase jolt
+    caption: Carpet plot of the phase jolt, the L1 norm of the second spatial derivatives
+      of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: jumpCarpetplot, suffix: bold}
+    subtitle: Phase jump
+    caption: Carpet plot of the phase jump, the L1 norm of the first spatial derivatives of
+      the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: laplacianCarpetplot, suffix: bold}
+    subtitle: Phase Laplacian
+    caption: Carpet plot of the spatial Laplacian of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: phaseDenoisedCarpetplot, suffix: bold}
+    subtitle: Phase-denoised magnitude
+    caption: Carpet plot of the magnitude data after regression of the phase data. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: phaseNoiseCarpetplot, suffix: bold}
+    subtitle: Phase-derived noise
+    caption: Carpet plot of the phase-derived noise removed from the magnitude data.
+      Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
 - name: About
   nested: true
   reportlets:
-  - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: bold}
   - custom: boilerplate
     path: '{out_dir}/logs'
     bibfile: ['fmripost_phase', 'data/boilerplate.bib']

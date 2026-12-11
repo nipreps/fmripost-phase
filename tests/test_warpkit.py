@@ -1,0 +1,37 @@
+"""Tests for the warpkit interfaces."""
+
+import json
+
+from fmripost_phase.interfaces.warpkit import WarpkitUnwrap
+
+
+def test_warpkit_unwrap_cmdline(tmp_path):
+    """The interface uses warpkit >= 1.5's wk-unwrap-phase options and output names."""
+    files = {}
+    for kind in ('mag', 'phase', 'json'):
+        files[kind] = []
+        for echo in (1, 2):
+            path = tmp_path / f'echo-{echo}_{kind}.{"json" if kind == "json" else "nii"}'
+            path.write_text(json.dumps({'EchoTime': 0.01 * echo}) if kind == 'json' else '')
+            files[kind].append(str(path))
+
+    unwrap = WarpkitUnwrap(
+        magnitude=files['mag'],
+        phase=files['phase'],
+        metadata=files['json'],
+        n_cpus=2,
+    )
+    cmdline = unwrap.cmdline
+    assert cmdline.startswith('wk-unwrap-phase ')
+    assert '--out-prefix warpkit' in cmdline
+    assert '--n-cpus 2' in cmdline
+    assert '--noiseframes 0' in cmdline
+    assert '--wrap_limit' not in cmdline
+    assert f'--phase {" ".join(files["phase"])}' in cmdline
+
+    outputs = unwrap._list_outputs()
+    assert [p.rsplit('/', 1)[-1] for p in outputs['unwrapped']] == [
+        'warpkit_unwrapped_echo-01.nii',
+        'warpkit_unwrapped_echo-02.nii',
+    ]
+    assert outputs['masks'].endswith('warpkit_masks.nii')

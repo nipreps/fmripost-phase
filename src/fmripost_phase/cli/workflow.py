@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2023 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2024 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -34,14 +34,13 @@ a hard-limited memory-scope.
 
 def build_workflow(config_file, retval):
     """Create the Nipype Workflow that supports the whole execution graph."""
-    from pathlib import Path
 
     from fmriprep.utils.bids import check_pipeline_version
     from fmriprep.utils.misc import check_deps
     from niworkflows.utils.bids import collect_participants
-    from pkg_resources import resource_filename as pkgrf
 
     from fmripost_phase import config
+    from fmripost_phase.data import load as load_data
     from fmripost_phase.reports.core import generate_reports
     from fmripost_phase.workflows.base import init_fmripost_phase_wf
 
@@ -54,19 +53,19 @@ def build_workflow(config_file, retval):
     retval['return_code'] = 1
     retval['workflow'] = None
 
-    banner = [f'Running fMRIPost-Phase version {version}']
-    notice_path = Path(pkgrf('fmripost_phase', 'data/NOTICE'))
+    banner = [f'Running fMRIPost-phase version {version}']
+    notice_path = load_data('NOTICE')
     if notice_path.exists():
         banner[0] += '\n'
         banner += [f'License NOTICE {"#" * 50}']
-        banner += [f'fMRIPost-Phase {version}']
+        banner += [f'fMRIPost-phase {version}']
         banner += notice_path.read_text().splitlines(keepends=False)[1:]
         banner += ['#' * len(banner[1])]
     build_log.log(25, f'\n{" " * 9}'.join(banner))
 
     # warn if older results exist: check for dataset_description.json in output folder
     msg = check_pipeline_version(
-        'fMRIPost-Phase',
+        'fMRIPost-phase',
         version,
         output_dir / 'dataset_description.json',
     )
@@ -100,7 +99,7 @@ def build_workflow(config_file, retval):
 
     # Build main workflow
     init_msg = [
-        "Building fMRIPost-Phase's workflow:",
+        "Building fMRIPost-phase's workflow:",
         f'BIDS dataset path: {config.execution.bids_dir}.',
         f'Participant list: {subject_list}.',
         f'Run identifier: {config.execution.run_uuid}.',
@@ -118,7 +117,7 @@ def build_workflow(config_file, retval):
     missing = check_deps(retval['workflow'])
     if missing:
         build_log.critical(
-            'Cannot run fMRIPost-Phase. Missing dependencies:%s',
+            'Cannot run fMRIPost-phase. Missing dependencies:%s',
             '\n\t* '.join([''] + [f'{cmd} (Interface: {iface})' for iface, cmd in missing]),
         )
         retval['return_code'] = 127  # 127 == command not found.
@@ -126,7 +125,7 @@ def build_workflow(config_file, retval):
 
     config.to_filename(config_file)
     build_log.info(
-        'fMRIPost-Phase workflow graph with %d nodes built successfully.',
+        'fMRIPost-phase workflow graph with %d nodes built successfully.',
         len(retval['workflow']._get_all_nodes()),
     )
     retval['return_code'] = 0
@@ -155,16 +154,15 @@ def build_boilerplate(config_file, workflow):
     citation_files['md'].write_text(boilerplate)
 
     if not config.execution.md_only_boilerplate and citation_files['md'].exists():
-        from pathlib import Path
         from subprocess import CalledProcessError, TimeoutExpired, check_call
 
-        from pkg_resources import resource_filename as pkgrf
+        from fmripost_phase.data import load as load_data
 
-        bib_text = Path(pkgrf('fmripost_phase', 'data/boilerplate.bib')).read_text()
+        bib_text = load_data.readable('boilerplate.bib').read_text()
         citation_files['bib'].write_text(
             bib_text.replace(
-                'fMRIPost-Phase <version>',
-                f'fMRIPost-Phase {config.environment.version}',
+                'fMRIPost-phase <version>',
+                f'fMRIPost-phase {config.environment.version}',
             )
         )
 
@@ -176,7 +174,7 @@ def build_boilerplate(config_file, workflow):
             str(citation_files['bib']),
             '--citeproc',
             '--metadata',
-            'pagetitle="fMRIPost-Phase citation boilerplate"',
+            'pagetitle="fMRIPost-phase citation boilerplate"',
             str(citation_files['md']),
             '-o',
             str(citation_files['html']),

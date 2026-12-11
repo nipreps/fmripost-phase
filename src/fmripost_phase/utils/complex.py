@@ -24,13 +24,13 @@
 
 import nibabel as nb
 import numpy as np
-from nilearn._utils import check_niimg
+from nilearn.image import load_img
 
 
 def imgs_to_complex(mag, phase):
     """Combine magnitude and phase images into a complex-valued nifti image."""
-    mag = check_niimg(mag)
-    phase = check_niimg(phase)
+    mag = load_img(mag)
+    phase = load_img(phase)
     # Convert to radians to be extra safe
     phase = to_radians(phase)
     mag_data = mag.get_fdata()
@@ -42,7 +42,7 @@ def imgs_to_complex(mag, phase):
 
 def split_complex(comp_img):
     """Split a complex-valued nifti image into magnitude and phase images."""
-    comp_img = check_niimg(comp_img)
+    comp_img = load_img(comp_img)
     comp_data = comp_img.get_fdata(dtype=comp_img.get_data_dtype())
     real = comp_data.real
     imag = comp_data.imag

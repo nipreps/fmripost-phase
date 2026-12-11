@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2023 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2024 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -20,7 +20,7 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""fMRI preprocessing workflow."""
+"""fMRIPost-phase workflow."""
 
 from fmripost_phase import config
 
@@ -30,19 +30,12 @@ EXITCODE: int = -1
 def main():
     """Entry point."""
 
-    import gc
-    import sys
-    from multiprocessing import Manager, Process
-    from os import EX_SOFTWARE
-    from pathlib import Path
-
     from fmripost_phase.cli.parser import parse_args
-    from fmripost_phase.cli.workflow import build_workflow
-    from fmripost_phase.utils.bids import write_bidsignore, write_derivative_description
 
     parse_args()
 
     # Code Carbon
+    carbon_tracker = None
     if config.execution.track_carbon:
         from codecarbon import OfflineEmissionsTracker
 
@@ -51,10 +44,10 @@ def main():
         config.loggers.workflow.log(25, f'Using country_iso_code: {country_iso_code}')
         config.loggers.workflow.log(25, f'Saving logs at: {config.execution.log_dir}')
 
-        tracker = OfflineEmissionsTracker(
+        carbon_tracker = OfflineEmissionsTracker(
             output_dir=config.execution.log_dir, country_iso_code=country_iso_code
         )
-        tracker.start()
+        carbon_tracker.start()
 
     if 'pdb' in config.execution.debug:
         from fmripost_phase.utils.debug import setup_exceptionhook
@@ -62,17 +55,39 @@ def main():
         setup_exceptionhook()
         config.nipype.plugin = 'Linear'
 
-    sentry_sdk = None
-    if not config.execution.notrack and not config.execution.debug:
-        import atexit
+    if config.execution.notrack or config.execution.debug:
+        _run(sentry_sdk=None, carbon_tracker=carbon_tracker)
+        return
 
-        import sentry_sdk
+    import sentry_sdk
 
-        from fmripost_phase.utils.telemetry import sentry_setup, setup_migas
+    from fmripost_phase.utils.telemetry import sentry_setup, setup_migas
 
-        sentry_setup()
-        setup_migas(init_ping=True)
-        atexit.register(migas_exit)
+    sentry_setup()
+    # migas_exit reports the exit status, so migas does not need to track the exit too
+    setup_migas(init_ping=True, exit_ping=False)
+
+    # Report the exit here, not from an atexit hook: migas sends each breadcrumb from a new
+    # thread pool, which Python refuses to start once the interpreter is shutting down.
+    try:
+        _run(sentry_sdk=sentry_sdk, carbon_tracker=carbon_tracker)
+    except BaseException as exc:
+        migas_exit(exc)
+        raise
+
+    migas_exit()
+
+
+def _run(*, sentry_sdk, carbon_tracker):
+    """Build and run the workflow, then exit with its status."""
+    import gc
+    import sys
+    from multiprocessing import Manager, Process
+    from os import EX_SOFTWARE
+    from pathlib import Path
+
+    from fmripost_phase.cli.workflow import build_workflow
+    from fmripost_phase.utils.bids import write_bidsignore, write_derivative_description
 
     # CRITICAL Save the config to a file. This is necessary because the execution graph
     # is built as a separate process to keep the memory footprint low. The most
@@ -104,7 +119,7 @@ def main():
 
     # CRITICAL Load the config from the file. This is necessary because the ``build_workflow``
     # function executed constrained in a process may change the config (and thus the global
-    # state of fMRIPost-Phase).
+    # state of fMRIPost-phase).
     config.load(config_file)
 
     if config.execution.reports_only:
@@ -136,14 +151,14 @@ def main():
         with sentry_sdk.configure_scope() as scope:
             scope.set_tag('run_uuid', config.execution.run_uuid)
             scope.set_tag('npart', len(config.execution.participant_label))
-        sentry_sdk.add_breadcrumb(message='fMRIPost-Phase started', level='info')
-        sentry_sdk.capture_message('fMRIPost-Phase started', level='info')
+        sentry_sdk.add_breadcrumb(message='fMRIPost-phase started', level='info')
+        sentry_sdk.capture_message('fMRIPost-phase started', level='info')
 
     config.loggers.workflow.log(
         15,
-        '\n'.join(['fMRIPost-Phase config:'] + [f'\t\t{s}' for s in config.dumps().splitlines()]),
+        '\n'.join(['fMRIPost-phase config:'] + [f'\t\t{s}' for s in config.dumps().splitlines()]),
     )
-    config.loggers.workflow.log(25, 'fMRIPost-Phase started!')
+    config.loggers.workflow.log(25, 'fMRIPost-phase started!')
     errno = 1  # Default is error exit unless otherwise set
     try:
         fmripost_phase_wf.run(**config.nipype.get_plugin())
@@ -162,13 +177,13 @@ def main():
             if sentry_sdk is not None and 'Workflow did not execute cleanly' not in str(e):
                 sentry_sdk.capture_exception(e)
 
-        config.loggers.workflow.critical('fMRIPost-Phase failed: %s', e)
+        config.loggers.workflow.critical('fMRIPost-phase failed: %s', e)
         raise
 
     else:
-        config.loggers.workflow.log(25, 'fMRIPost-Phase finished successfully!')
+        config.loggers.workflow.log(25, 'fMRIPost-phase finished successfully!')
         if sentry_sdk is not None:
-            success_message = 'fMRIPost-Phase finished without errors'
+            success_message = 'fMRIPost-phase finished without errors'
             sentry_sdk.add_breadcrumb(message=success_message, level='info')
             sentry_sdk.capture_message(success_message, level='info')
 
@@ -186,14 +201,15 @@ def main():
 
             config.loggers.workflow.log(
                 25,
-                'Works derived from this fMRIPost-Phase execution should include the '
+                'Works derived from this fMRIPost-phase execution should include the '
                 f'boilerplate text found in {boiler_file}.',
             )
+
         errno = 0
     finally:
         # Code Carbon
         if config.execution.track_carbon:
-            emissions: float = tracker.stop()
+            emissions: float = carbon_tracker.stop()
             config.loggers.workflow.log(25, 'CodeCarbon tracker has stopped.')
             config.loggers.workflow.log(25, f'Saving logs at: {config.execution.log_dir}')
             config.loggers.workflow.log(25, f'Carbon emissions: {emissions} kg')
@@ -206,7 +222,11 @@ def main():
             output_dir=config.execution.output_dir,
             run_uuid=config.execution.run_uuid,
         )
-        write_derivative_description(config.execution.bids_dir, config.execution.output_dir)
+        write_derivative_description(
+            input_dir=config.execution.bids_dir,
+            output_dir=config.execution.output_dir,
+            dataset_links=config.execution.dataset_links,
+        )
         write_bidsignore(config.execution.output_dir)
 
         if sentry_sdk is not None and failed_reports:
@@ -214,40 +234,39 @@ def main():
                 f'Report generation failed for {failed_reports} subjects',
                 level='error',
             )
-        sys.exit(int((errno + len(failed_reports)) > 0))
+        EXITCODE = int((errno + len(failed_reports)) > 0)
+        sys.exit(EXITCODE)
 
 
-def migas_exit() -> None:
-    """Exit migas.
+def migas_exit(exc: BaseException | None = None) -> None:
+    """Send a final breadcrumb to the migas server, reporting how the run ended.
 
-    Send a final crumb to the migas server signaling if the run successfully completed
-    This function should be registered with `atexit` to run at termination.
+    ``exc`` is the exception that ended the run, if any, including the ``SystemExit``
+    raised by ``sys.exit()``. ``main`` calls this before the interpreter starts shutting
+    down, because migas cannot send a breadcrumb from an ``atexit`` hook.
     """
-    import sys
-
     from fmripost_phase.utils.telemetry import send_breadcrumb
 
-    global EXITCODE
-    migas_kwargs = {'status': 'C'}
-    # `sys` will not have these attributes unless an error has been handled
-    if hasattr(sys, 'last_type'):
+    if exc is None or (isinstance(exc, SystemExit) and exc.code in (None, 0)):
+        migas_kwargs = {'status': 'C', 'status_desc': 'Success'}
+    elif isinstance(exc, SystemExit):
+        migas_kwargs = {'status': 'F', 'status_desc': f'Completed with exitcode {exc.code}'}
+    elif isinstance(exc, KeyboardInterrupt):
+        migas_kwargs = {'status': 'S', 'status_desc': 'Suspended'}
+    else:
+        # migas sends the breadcrumb as JSON, so the exception is sent as strings
         migas_kwargs = {
             'status': 'F',
             'status_desc': 'Finished with error(s)',
-            'error_type': sys.last_type,
-            'error_desc': sys.last_value,
+            'error_type': type(exc).__name__,
+            'error_desc': str(exc),
         }
-    elif EXITCODE != 0:
-        migas_kwargs.update(
-            {
-                'status': 'F',
-                'status_desc': f'Completed with exitcode {EXITCODE}',
-            }
-        )
-    else:
-        migas_kwargs['status_desc'] = 'Success'
 
-    send_breadcrumb(**migas_kwargs)
+    try:
+        send_breadcrumb(**migas_kwargs)
+    except Exception:  # noqa: BLE001
+        # Telemetry must never change how the run ends
+        config.loggers.cli.debug('Could not send the final migas breadcrumb', exc_info=True)
 
 
 if __name__ == '__main__':

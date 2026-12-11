@@ -57,7 +57,7 @@ class _MEDICInputSpec(CommandLineInputSpec):
     )
     prefix = traits.Str(
         'medic',
-        argstr='--out_prefix %s',
+        argstr='--out-prefix %s',
         usedefault=True,
         desc='Prefix for output files',
     )
@@ -69,7 +69,7 @@ class _MEDICInputSpec(CommandLineInputSpec):
     )
     n_cpus = traits.Int(
         4,
-        argstr='--n_cpus %d',
+        argstr='--n-cpus %d',
         usedefault=True,
         desc='Number of CPUs to use',
     )
@@ -78,12 +78,6 @@ class _MEDICInputSpec(CommandLineInputSpec):
         argstr='--debug',
         usedefault=True,
         desc='Enable debugging output',
-    )
-    wrap_limit = traits.Bool(
-        False,
-        argstr='--wrap_limit',
-        usedefault=True,
-        desc='Turns off some heuristics for phase unwrapping',
     )
 
 
@@ -103,9 +97,9 @@ class _MEDICOutputSpec(TraitedSpec):
 
 
 class MEDIC(CommandLine):
-    """Run MEDIC."""
+    """Run MEDIC (warpkit's ``wk-medic``)."""
 
-    _cmd = 'medic'
+    _cmd = 'wk-medic'
     input_spec = _MEDICInputSpec
     output_spec = _MEDICOutputSpec
 
@@ -148,7 +142,7 @@ class _WarpkitUnwrapInputSpec(CommandLineInputSpec):
     )
     prefix = traits.Str(
         'warpkit',
-        argstr='--out_prefix %s',
+        argstr='--out-prefix %s',
         usedefault=True,
         desc='Prefix for output files',
     )
@@ -160,7 +154,7 @@ class _WarpkitUnwrapInputSpec(CommandLineInputSpec):
     )
     n_cpus = traits.Int(
         4,
-        argstr='--n_cpus %d',
+        argstr='--n-cpus %d',
         usedefault=True,
         desc='Number of CPUs to use',
     )
@@ -170,25 +164,20 @@ class _WarpkitUnwrapInputSpec(CommandLineInputSpec):
         usedefault=True,
         desc='Enable debugging output',
     )
-    wrap_limit = traits.Bool(
-        False,
-        argstr='--wrap_limit',
-        usedefault=True,
-        desc='Turns off some heuristics for phase unwrapping',
-    )
 
 
 class _WarpkitUnwrapOutputSpec(TraitedSpec):
     unwrapped = traits.List(
         File(exists=True),
-        desc='Unwrapped phase data',
+        desc='Unwrapped phase data, one file per echo',
     )
+    masks = File(exists=True, desc='Mask of each frame')
 
 
 class WarpkitUnwrap(CommandLine):
-    """Unwrap multi-echo phase data with warpkit."""
+    """Unwrap multi-echo phase data with warpkit's ``wk-unwrap-phase``."""
 
-    _cmd = 'warpkit_unwrap'
+    _cmd = 'wk-unwrap-phase'
     input_spec = _WarpkitUnwrapInputSpec
     output_spec = _WarpkitUnwrapOutputSpec
 
@@ -197,9 +186,10 @@ class WarpkitUnwrap(CommandLine):
         out_dir = os.getcwd()
         out_prefix = os.path.join(out_dir, self.inputs.prefix)
         outputs['unwrapped'] = [
-            f'{out_prefix}_echo-{i_echo + 1}_phase.nii.gz'
+            f'{out_prefix}_unwrapped_echo-{i_echo + 1:02d}.nii'
             for i_echo in range(len(self.inputs.phase))
         ]
+        outputs['masks'] = f'{out_prefix}_masks.nii'
         return outputs
 
 
@@ -233,6 +223,18 @@ class _ROMEOUnwrapInputSpec(CommandLineInputSpec):
         argstr='--no-rescale',
         desc='Deactivate rescaling of input phase to radians',
     )
+    no_mmap = traits.Bool(
+        True,
+        argstr='--no-mmap',
+        usedefault=True,
+        desc='Deactivate memory mapping, which ROMEO cannot do for gzipped NIfTI files',
+    )
+    out_file = traits.Str(
+        'unwrapped.nii',
+        argstr='--output %s',
+        usedefault=True,
+        desc='Name of the unwrapped phase file, in the working directory',
+    )
 
 
 class _ROMEOUnwrapOutputSpec(TraitedSpec):
@@ -258,5 +260,5 @@ class ROMEOUnwrap(CommandLine):
     def _list_outputs(self):
         outputs = self._outputs().get()
         out_dir = os.getcwd()
-        outputs['unwrapped'] = os.path.join(out_dir, 'unwrapped.nii')
+        outputs['unwrapped'] = os.path.join(out_dir, self.inputs.out_file)
         return outputs

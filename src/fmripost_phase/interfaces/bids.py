@@ -53,4 +53,4 @@ class DerivativesDataSink(BaseDerivativesDataSink):
     _allowed_entities = set(config_entities)
     _config_entities = config_entities
     _config_entities_dict = merged_entities
-    _file_patterns = fmripost_phase_spec['patterns']
+    _file_patterns = fmripost_phase_spec['default_path_patterns']

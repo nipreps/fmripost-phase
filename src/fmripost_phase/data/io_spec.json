@@ -1,4 +1,5 @@
 {
+    "name": "phase",
     "queries": {
         "raw": {
             "bold_magnitude_raw": {
@@ -18,42 +19,78 @@
                     ".nii.gz",
                     ".nii"
                 ]
-            },
-            "bold_magnitude_norf": {
-                "datatype": "func",
-                "part": "mag",
-                "suffix": "noRF",
-                "extension": [
-                    ".nii.gz",
-                    ".nii"
-                ]
-            },
-            "bold_phase_norf": {
-                "datatype": "func",
-                "part": "phase",
-                "suffix": "noRF",
-                "extension": [
-                    ".nii.gz",
-                    ".nii"
-                ]
             }
         },
         "derivatives": {
             "bold_confounds": {
                 "datatype": "func",
                 "echo": null,
-                "part": "mag",
+                "part": [
+                    "mag",
+                    null
+                ],
                 "space": null,
                 "res": null,
                 "den": null,
                 "desc": "confounds",
                 "suffix": "timeseries",
-                "extension": ".tsv"
+                "extension": [
+                    ".tsv"
+                ]
             },
             "bold_mask_native": {
                 "datatype": "func",
                 "echo": null,
-                "part": null,
+                "part": [
+                    "mag",
+                    null
+                ],
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "brain",
+                "suffix": "mask",
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
+            "bold_boldref": {
+                "datatype": "func",
+                "echo": null,
+                "part": [
+                    "mag",
+                    null
+                ],
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "hmc",
+                "suffix": "boldref",
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
+            "anat_preproc": {
+                "datatype": "anat",
+                "run": null,
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "preproc",
+                "suffix": [
+                    "T1w",
+                    "T2w"
+                ],
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
+            "anat_mask": {
+                "datatype": "anat",
+                "run": null,
                 "space": null,
                 "res": null,
                 "den": null,
@@ -68,40 +105,50 @@
         "transforms": {
             "bold_hmc": {
                 "datatype": "func",
-                "echo": null,
-                "part": null,
                 "from": "orig",
                 "to": "boldref",
                 "mode": "image",
-                "desc": "hmc",
                 "suffix": "xfm",
                 "extension": ".txt"
             },
             "boldref2anat": {
                 "datatype": "func",
-                "echo": null,
-                "part": null,
                 "from": "boldref",
                 "to": ["anat", "T1w", "T2w"],
                 "mode": "image",
-                "desc": "coreg",
                 "suffix": "xfm",
                 "extension": ".txt"
             },
             "boldref2fmap": {
                 "datatype": "func",
-                "echo": null,
-                "part": null,
-                "from": "orig",
+                "from": ["boldref", "run"],
                 "mode": "image",
+                "desc": [null, "fmap"],
                 "suffix": "xfm",
                 "extension": ".txt"
             },
             "anat2outputspaces_xfm": {
                 "datatype": "anat",
-                "echo": null,
+                "run": null,
                 "from": ["anat", "T1w", "T2w"],
+                "space": null,
+                "res": null,
+                "den": null,
                 "mode": "image",
+                "desc": null,
+                "suffix": "xfm",
+                "extension": ".h5"
+            },
+            "mni2009c2anat_xfm": {
+                "datatype": "anat",
+                "run": null,
+                "from": "MNI152NLin2009cAsym",
+                "to": ["anat", "T1w", "T2w"],
+                "space": null,
+                "res": null,
+                "den": null,
+                "mode": "image",
+                "desc": null,
                 "suffix": "xfm",
                 "extension": ".h5"
             }
@@ -109,8 +156,8 @@
     },
     "entities": [
         {
-            "name": "datatype",
-            "pattern": "[/\\\\]+(anat|func)[/\\\\]+"
+            "name": "fmapid",
+            "pattern": "fmapid-([a-zA-Z0-9]+)"
         },
         {
             "name": "cohort",
@@ -130,14 +177,15 @@
             "pattern": "(?:^|_)thresh-([a-zA-Z0-9]+)"
         }
     ],
-    "patterns": [
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_desc-{desc}]_{suffix<bold|boldref|dseg|mask>}.{extension<nii|nii.gz|json>|nii.gz}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing>}.{extension<nii|nii.gz|json>|nii.gz}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing>}.{extension<tsv|json>|tsv}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_part-{part}][_desc-{desc}]_{suffix<metrics>}.{extension<tsv|json>|tsv}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_run-{run}][_part-{part}][_desc-{desc}]_{suffix<timeseries>}.{extension<tsv|json>}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_hemi-{hemi}][_space-{space}][_res-{res}][_den-{density}][_label-{label}][_desc-{desc}]_{suffix<|boldref|dseg|mask>}.{extension<dtseries.nii|dtseries.json>}",
-        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_run-{run}]_from-{from}_to-{to}_mode-{mode<image|points>|image}_{suffix<xfm>|xfm}.{extension<txt|h5>}",
-        "sub-{subject}[/ses-{session}]/{datatype<func|figures>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing|bold>}.{extension<svg|html>|svg}"
+    "default_path_patterns": [
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_desc-{desc}]_{suffix<bold|boldref|dseg|mask>}.{extension<nii|nii.gz|json>|nii.gz}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing>}.{extension<nii|nii.gz|json>|nii.gz}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing>}.{extension<tsv|json>|tsv}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_part-{part}][_desc-{desc}]_{suffix<metrics>}.{extension<tsv|json>|tsv}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_part-{part}][_desc-{desc}]_{suffix<timeseries>}.{extension<tsv|json>}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_echo-{echo}][_part-{part}][_desc-{desc}]_{suffix<physio>}.{extension<tsv.gz|json>|tsv.gz}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_hemi-{hemi}][_space-{space}][_res-{res}][_den-{density}][_label-{label}][_desc-{desc}]_{suffix<|boldref|dseg|mask>}.{extension<dtseries.nii|dtseries.json>}",
+        "sub-{subject}[/ses-{session}]/{datatype<func>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}]_from-{from}_to-{to}_mode-{mode<image|points>|image}_{suffix<xfm>|xfm}.{extension<txt|h5>}",
+        "sub-{subject}[/ses-{session}]/{datatype<func|figures>|func}/sub-{subject}[_ses-{session}]_task-{task}[_acq-{acquisition}][_ce-{ceagent}][_rec-{reconstruction}][_dir-{direction}][_run-{run}][_echo-{echo}][_part-{part}][_space-{space}][_res-{res}][_stat-{statistic}][_desc-{desc}]_{suffix<components|mixing|bold>}.{extension<svg|html>|svg}"
     ]
 }

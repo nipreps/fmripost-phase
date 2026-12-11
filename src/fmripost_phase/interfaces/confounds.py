@@ -40,6 +40,7 @@ class GatherConfoundsInputSpec(BaseInterfaceInputSpec):
     signals = File(exists=True, desc='input signals')
     highcor = File(exists=True, desc='input HighCor')
     cos_basis = File(exists=True, desc='input cosine basis')
+    respiration = File(exists=True, desc='respiration estimated from the phase data')
 
 
 class GatherConfoundsOutputSpec(TraitedSpec):
@@ -77,6 +78,7 @@ class GatherConfounds(SimpleInterface):
             signals=self.inputs.signals,
             highcor=self.inputs.highcor,
             cos_basis=self.inputs.cos_basis,
+            respiration=self.inputs.respiration,
             newpath=runtime.cwd,
         )
         self._results['confounds_file'] = combined_out
@@ -88,6 +90,7 @@ def _gather_confounds(
     signals=None,
     highcor=None,
     cos_basis=None,
+    respiration=None,
     newpath=None,
 ):
     """Load confounds from the filenames, concatenate together horizontally and save new file."""
@@ -117,6 +120,7 @@ def _gather_confounds(
         (signals, 'Global signals'),
         (highcor, 'HighCor'),
         (cos_basis, 'Cosine basis'),
+        (respiration, 'Phase respiration'),
     ):
         if confound is not None and isdefined(confound):
             confounds_list.append(name)

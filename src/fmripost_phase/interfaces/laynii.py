@@ -22,13 +22,50 @@
 #
 """LayNii is a C++ library for layer fMRI processing and analysis."""
 
+import os
+
 from nipype.interfaces.base import (
     CommandLine,
     CommandLineInputSpec,
     File,
     TraitedSpec,
+    isdefined,
     traits,
 )
+from nipype.utils.filemanip import split_filename
+
+
+class _LayNiiPhaseCommand(CommandLine):
+    """Write LayNii's outputs in the working directory and report them.
+
+    Without ``-output``, LayNii writes next to its input, in another node's directory.
+    LayNii names each output after the basename, plus a suffix such as ``_phase_jolt``,
+    keeping the basename's extension.
+    """
+
+    _suffix = None
+
+    def _basename(self):
+        if isdefined(self.inputs.output):
+            return os.path.abspath(self.inputs.output)
+
+        _, stem, _ = split_filename(self.inputs.in_file)
+        return os.path.abspath(f'{stem}.nii.gz')
+
+    def _gen_filename(self, name):
+        if name == 'output':
+            return self._basename()
+
+        return None
+
+    def _list_outputs(self):
+        outputs = self._outputs().get()
+        path, stem, ext = split_filename(self._basename())
+        outputs['out_file'] = os.path.join(path, f'{stem}{self._output_suffix()}{ext or ".nii"}')
+        return outputs
+
+    def _output_suffix(self):
+        return self._suffix
 
 
 class _LayNiiPhaseJoltInputSpec(CommandLineInputSpec):
@@ -76,6 +113,7 @@ class _LayNiiPhaseJoltInputSpec(CommandLineInputSpec):
     )
     output = traits.Str(
         argstr='-output %s',
+        genfile=True,
         desc='Output basename for all outputs.',
     )
     debug = traits.Bool(
@@ -93,7 +131,7 @@ class _LayNiiPhaseJoltOutputSpec(TraitedSpec):
     out_file = File(exists=True)
 
 
-class LayNiiPhaseJolt(CommandLine):
+class LayNiiPhaseJolt(_LayNiiPhaseCommand):
     """L1 norm of phase image second spatial derivatives.
 
     Uses 1-jump voxel neighbors for computations.
@@ -103,6 +141,9 @@ class LayNiiPhaseJolt(CommandLine):
     output_spec = _LayNiiPhaseJoltOutputSpec
 
     _cmd = 'LN2_PHASE_JOLT'
+
+    def _output_suffix(self):
+        return '_phase_jump' if self.inputs.phase_jump else '_phase_jolt'
 
 
 class _LayNiiPhaseLaplacianInputSpec(CommandLineInputSpec):
@@ -143,6 +184,7 @@ class _LayNiiPhaseLaplacianInputSpec(CommandLineInputSpec):
     )
     output = traits.Str(
         argstr='-output %s',
+        genfile=True,
         desc='Output basename for all outputs.',
     )
     debug = traits.Bool(
@@ -160,10 +202,11 @@ class _LayNiiPhaseLaplacianOutputSpec(TraitedSpec):
     out_file = File(exists=True)
 
 
-class LayNiiPhaseLaplacian(CommandLine):
+class LayNiiPhaseLaplacian(_LayNiiPhaseCommand):
     """Laplacian of phase image."""
 
     input_spec = _LayNiiPhaseLaplacianInputSpec
     output_spec = _LayNiiPhaseLaplacianOutputSpec
 
     _cmd = 'LN2_PHASE_LAPLACIAN'
+    _suffix = '_phase_laplacian'

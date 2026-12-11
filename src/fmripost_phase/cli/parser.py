@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2023 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2024 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -59,6 +59,16 @@ def _build_parser(**kwargs):
                 d[name] = loc
             setattr(namespace, self.dest, d)
 
+    class DisabledOption(Action):
+        """An option that is kept in the interface, but refused for now."""
+
+        def __init__(self, option_strings, dest, reason, **kwargs):
+            self.reason = reason
+            super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            parser.error(f'{option_string} is disabled for now: {self.reason}')
+
     def _path_exists(path, parser):
         """Ensure a given path exists."""
         if path is None or not Path(path).exists():
@@ -79,6 +89,18 @@ def _build_parser(**kwargs):
             raise parser.error("Argument can't be less than one.")
         return value
 
+    def _non_negative_int(value, parser):
+        """Ensure an argument is an integer that is not lower than 0."""
+        try:
+            value = int(value)
+        except ValueError:
+            raise parser.error(f'Argument must be an integer. Received {value}.') from None
+
+        if value < 0:
+            raise parser.error(f"Argument can't be negative. Received {value}.")
+
+        return value
+
     def _to_gb(value):
         scale = {'G': 1, 'T': 10**3, 'M': 1e-3, 'K': 1e-6, 'B': 1e-9}
         digits = ''.join([c for c in value if c.isdigit()])
@@ -89,32 +111,61 @@ def _build_parser(**kwargs):
         return value[4:] if value.startswith('sub-') else value
 
     def _filter_pybids_none_any(dct):
-        import bids
+        """Convert ``null`` and ``"*"`` to PyBIDS ``Query`` values, also inside lists."""
+        from bids.layout import Query
 
-        return {
-            k: bids.layout.Query.NONE if v is None else (bids.layout.Query.ANY if v == '*' else v)
-            for k, v in dct.items()
-        }
+        def _convert(value):
+            if isinstance(value, list):
+                return [_convert(val) for val in value]
+
+            if value is None:
+                return Query.NONE
+
+            if value == '*':
+                return Query.ANY
+
+            return value
+
+        return {k: _convert(v) for k, v in dct.items()}
 
     def _bids_filter(value, parser):
         from json import JSONDecodeError, loads
 
         if value:
-            if Path(value).exists():
-                try:
-                    return loads(Path(value).read_text(), object_hook=_filter_pybids_none_any)
-                except JSONDecodeError as e:
-                    raise parser.error(f'JSON syntax error in: <{value}>.') from e
-            else:
+            if not Path(value).exists():
                 raise parser.error(f'Path does not exist: <{value}>.')
 
-    verstr = f'fMRIPost-phase v{config.environment.version}'
+            try:
+                filters = loads(Path(value).read_text(), object_hook=_filter_pybids_none_any)
+            except JSONDecodeError as e:
+                raise parser.error(f'JSON syntax error in: <{value}>.') from e
+
+            if not isinstance(filters, dict):
+                raise parser.error(
+                    f'BIDS filter file <{value}> must contain a JSON object of entity filters, '
+                    'e.g., {"task": "rest", "run": 1}.'
+                )
+
+            nested = sorted(key for key, val in filters.items() if isinstance(val, dict))
+            if nested:
+                raise parser.error(
+                    f'BIDS filter file <{value}> has nested filters for {", ".join(nested)}. '
+                    'fMRIPost-Phase only selects BOLD runs, so its filter file is a single '
+                    'flat object of entity filters, e.g., {"task": "rest", "run": 1}, '
+                    'not fMRIPrep\'s format keyed by data type (e.g., {"bold": {...}}).'
+                )
+
+            return filters
+
+    verstr = f'fMRIPost-Phase v{config.environment.version}'
     currentv = Version(config.environment.version)
-    is_release = not any((currentv.is_devrelease, currentv.is_prerelease, currentv.is_postrelease))
+    is_release = not any(
+        (currentv.is_devrelease, currentv.is_prerelease, currentv.is_postrelease),
+    )
 
     parser = ArgumentParser(
         description=(
-            f'fMRIPost-phase: fMRI POSTprocessing of Phase workflow v{config.environment.version}'
+            f'fMRIPost-Phase: fMRI POSTprocessing of Phase workflow v{config.environment.version}'
         ),
         formatter_class=ArgumentDefaultsHelpFormatter,
         **kwargs,
@@ -122,6 +173,7 @@ def _build_parser(**kwargs):
     PathExists = partial(_path_exists, parser=parser)
     IsFile = partial(_is_file, parser=parser)
     PositiveInt = partial(_min_one, parser=parser)
+    NonNegativeInt = partial(_non_negative_int, parser=parser)
     BIDSFilter = partial(_bids_filter, parser=parser)
 
     # Arguments as specified by BIDS-Apps
@@ -147,7 +199,7 @@ def _build_parser(**kwargs):
         choices=['participant'],
         help=(
             "Processing stage to be run, only 'participant' in the case of "
-            'fMRIPost-phase (see BIDS-Apps specification).'
+            'fMRIPost-Phase (see BIDS-Apps specification).'
         ),
     )
 
@@ -155,9 +207,16 @@ def _build_parser(**kwargs):
     g_phase.add_argument(
         '--unwrap',
         dest='unwrap_phase',
-        action='store_true',
+        action=DisabledOption,
         default=False,
-        help='Write out unwrapped phase data.',
+        reason=(
+            'unwrapping single-echo phase data with ROMEO is not reliable enough to write '
+            'out. It will return with multi-echo support.'
+        ),
+        help=(
+            'Write out unwrapped phase data. Disabled for now, until multi-echo data, '
+            'which ROMEO unwraps more reliably, are supported.'
+        ),
     )
     g_phase.add_argument(
         '--jump',
@@ -179,6 +238,17 @@ def _build_parser(**kwargs):
         action='store_true',
         default=False,
         help='Calculate and output phase Laplacian file.',
+    )
+    g_phase.add_argument(
+        '--respiration',
+        dest='respiration',
+        action='store_true',
+        default=False,
+        help=(
+            'Estimate the respiratory waveform from the phase data, slice by slice, '
+            'and add it to the confounds. '
+            'This needs multiband data with SliceTiming in the BOLD metadata.'
+        ),
     )
     g_phase.add_argument(
         '--regression-method',
@@ -217,8 +287,11 @@ def _build_parser(**kwargs):
         action='store',
         dest='thermal_denoise_method',
         default=None,
-        choices=['mppca', 'nordic'],
-        help='Apply MP-PCA or NORDIC denoising to the BOLD data to remove thermal noise',
+        choices=['svht'],
+        help=(
+            'Remove thermal noise from the magnitude and phase data. '
+            '"svht" denoises their real and imaginary parts with svht_denoise.'
+        ),
     )
     g_phase.add_argument(
         '--return-all-components',
@@ -227,13 +300,20 @@ def _build_parser(**kwargs):
         action='store_true',
         default=False,
         help=(
-            'Include all components estimated in CompCor decomposition in the confounds '
-            'file instead of only the components sufficient to explain 50 percent of '
-            'BOLD variance in each CompCor mask'
+            'Include all components estimated in the HighCor decomposition in the confounds '
+            'file, instead of only the components needed to explain 80 percent of the '
+            'variance (up to a maximum of 15 components)'
         ),
     )
 
     g_bids = parser.add_argument_group('Options for filtering BIDS queries')
+    g_bids.add_argument(
+        '--skip_bids_validation',
+        '--skip-bids-validation',
+        action='store_true',
+        default=False,
+        help='Assume the input dataset is BIDS compliant and skip the validation',
+    )
     g_bids.add_argument(
         '--participant-label',
         '--participant_label',
@@ -258,11 +338,13 @@ def _build_parser(**kwargs):
         type=BIDSFilter,
         metavar='FILE',
         help=(
-            'A JSON file describing custom BIDS input filters using PyBIDS. '
-            'For further details, please check out '
-            'https://fmriprep.readthedocs.io/en/'
-            f'{currentv.base_version if is_release else "latest"}/faq.html#'
-            'how-do-I-select-only-certain-files-to-be-input-to-fMRIPrep'
+            'A JSON file of PyBIDS entity filters used to select the BOLD runs to process, '
+            'as a single flat object mapping entity names to values, '
+            'e.g., {"task": "rest", "run": 1}. '
+            'A value may be a string, a number, a list of accepted values, '
+            'null (the entity must be absent) or "*" (the entity must be present). '
+            "Unlike fMRIPrep's filter file, it is not keyed by data type "
+            '(e.g., {"bold": {...}}).'
         ),
     )
     g_bids.add_argument(
@@ -314,7 +396,7 @@ def _build_parser(**kwargs):
         action='store',
         type=_to_gb,
         metavar='MEMORY_MB',
-        help='Upper bound memory limit for fMRIPost-phase processes',
+        help='Upper bound memory limit for fMRIPost-Phase processes',
     )
     g_perfm.add_argument(
         '--low-mem',
@@ -366,7 +448,6 @@ def _build_parser(**kwargs):
             'fieldmaps',
             'slicetiming',
             'fmap-jacobian',
-            'norf',
         ],
         help=(
             'Ignore selected aspects of the input dataset to disable corresponding '
@@ -393,7 +474,7 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         required=False,
         action='store',
         default=None,
-        type=int,
+        type=NonNegativeInt,
         help='Number of nonsteady-state volumes. Overrides automatic detection.',
     )
     g_conf.add_argument(
@@ -461,7 +542,7 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         action='store_true',
         default=False,
         help='Clears working directory of contents. Use of this flag is not '
-        'recommended when running concurrent processes of fMRIPost-phase.',
+        'recommended when running concurrent processes of fMRIPost-Phase.',
     )
     g_other.add_argument(
         '--resource-monitor',
@@ -492,9 +573,9 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         '--notrack',
         action='store_true',
         default=False,
-        help='Opt-out of sending tracking information of this run to '
-        'the FMRIPREP developers. This information helps to '
-        'improve FMRIPREP and provides an indicator of real '
+        help='Opt out of sending tracking information of this run to '
+        'the NiPreps developers. This information helps to '
+        'improve NiPreps and provides an indicator of real '
         'world usage crucial for obtaining funding.',
     )
     g_other.add_argument(
@@ -509,8 +590,8 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
     if latest is not None and currentv < latest:
         print(
             f"""\
-You are using fMRIPost-phase-{currentv},
-and a newer version of fMRIPost-phase is available: {latest}.
+You are using fMRIPost-Phase-{currentv},
+and a newer version of fMRIPost-Phase is available: {latest}.
 Please check out our documentation about how and when to upgrade:
 https://fmriprep.readthedocs.io/en/latest/faq.html#upgrading""",
             file=sys.stderr,
@@ -521,7 +602,7 @@ https://fmriprep.readthedocs.io/en/latest/faq.html#upgrading""",
         _reason = _blist[1] or 'unknown'
         print(
             f"""\
-WARNING: Version {config.environment.version} of fMRIPost-phase (current) has been FLAGGED
+WARNING: Version {config.environment.version} of fMRIPost-Phase (current) has been FLAGGED
 (reason: {_reason}).
 That means some severe flaw was found in it and we strongly
 discourage its usage.""",
@@ -531,21 +612,82 @@ discourage its usage.""",
     return parser
 
 
+def _explicit_dests(parser, args=None, namespace=None):
+    """Return the destinations of the options given explicitly on the command line.
+
+    The arguments are parsed a second time with every default suppressed, so only
+    options (and positional arguments) that were actually passed, or preset on
+    ``namespace``, end up in the namespace. The parser's defaults are restored afterwards.
+
+    Custom actions may read their destination (or another one) from the namespace
+    before setting it, e.g., niworkflows' ``OutputReferencesAction`` does
+    ``getattr(namespace, self.dest)``. So reading a destination that was not set
+    returns (a copy of) its original default, without adding it to the namespace.
+    """
+    from argparse import SUPPRESS, Namespace
+    from copy import deepcopy
+
+    defaults = {action: action.default for action in parser._actions}
+    fallbacks = {
+        action.dest: default
+        for action, default in defaults.items()
+        if action.dest is not SUPPRESS and default is not SUPPRESS
+    }
+
+    class _ExplicitNamespace(Namespace):
+        def __getattr__(self, name):
+            # Only called for attributes that are not set
+            if name in fallbacks:
+                return deepcopy(fallbacks[name])
+
+            raise AttributeError(name)
+
+    explicit = _ExplicitNamespace(**vars(namespace or Namespace()))
+    try:
+        for action in defaults:
+            action.default = SUPPRESS
+
+        parser.parse_args(args, explicit)
+    finally:
+        for action, default in defaults.items():
+            action.default = default
+
+    return set(vars(explicit))
+
+
 def parse_args(args=None, namespace=None):
     """Parse args and run further checks on the command line."""
 
     import logging
+    from copy import copy
+
+    # Arguments are parsed twice with --config-file, so neither may be used up by the first parse
+    if args is not None:
+        args = list(args)
+
+    explicit_namespace = copy(namespace)
 
     parser = _build_parser()
     opts = parser.parse_args(args, namespace)
+    settings = vars(opts)
 
     if opts.config_file:
-        skip = {} if opts.reports_only else {'execution': ('run_uuid',)}
-        config.load(opts.config_file, skip=skip, init=False)
+        new_run_uuid = config.execution.run_uuid
+        config.load(opts.config_file, init=False)
         config.loggers.cli.info(f'Loaded previous configuration file {opts.config_file}')
 
-    config.execution.log_level = int(max(25 - 5 * opts.verbose_count, logging.DEBUG))
-    config.from_dict(vars(opts), init=['nipype'])
+        # Only options given on the command line override the file, not argparse defaults
+        explicit = _explicit_dests(parser, args, explicit_namespace)
+        settings = {k: v for k, v in settings.items() if k in explicit}
+
+        # Reports-only runs (set on the command line or in the file) reuse the file's run UUID
+        if not settings.get('reports_only', config.execution.reports_only):
+            config.execution.run_uuid = new_run_uuid
+
+    if not opts.config_file or 'verbose_count' in settings:
+        config.execution.log_level = int(max(25 - 5 * opts.verbose_count, logging.DEBUG))
+
+    config.from_dict(settings, init=['nipype'])
 
     if not config.execution.notrack:
         import importlib.util
@@ -587,6 +729,7 @@ def parse_args(args=None, namespace=None):
 
     bids_dir = config.execution.bids_dir
     output_dir = config.execution.output_dir
+    derivatives = config.execution.derivatives
     work_dir = config.execution.work_dir
     version = config.environment.version
 
@@ -594,7 +737,7 @@ def parse_args(args=None, namespace=None):
     if opts.clean_workdir and work_dir.exists():
         from niworkflows.utils.misc import clean_directory
 
-        build_log.info(f'Clearing previous fMRIPost-phase working directory: {work_dir}')
+        build_log.info(f'Clearing previous fMRIPost-Phase working directory: {work_dir}')
         if not clean_directory(work_dir):
             build_log.warning(f'Could not clear all contents of working directory: {work_dir}')
 
@@ -606,16 +749,31 @@ def parse_args(args=None, namespace=None):
 
     # Ensure input and output folders are not the same
     if output_dir == bids_dir:
+        recommended_path = bids_dir / 'derivatives' / f'fmripost_phase-{version.split("+")[0]}'
         parser.error(
             'The selected output folder is the same as the input BIDS folder. '
-            'Please modify the output path '
-            f'(suggestion: {bids_dir / "derivatives" / "fmripost_phase-" + version.split("+")[0]}.'
+            f'Please modify the output path (suggestion: {recommended_path}.'
         )
 
     if bids_dir in work_dir.parents:
         parser.error(
             'The selected working directory is a subdirectory of the input BIDS folder. '
             'Please modify the output path.'
+        )
+
+    # Validate raw inputs if running in raw+derivatives mode.
+    # Anatomical inputs come from the derivatives, so the raw dataset needs no T1w.
+    if derivatives and not opts.skip_bids_validation:
+        from fmripost_phase.utils.bids import validate_input_dir
+
+        build_log.info(
+            'Making sure the input data is BIDS compliant (warnings can be ignored in most cases).'
+        )
+        validate_input_dir(
+            config.environment.exec_env,
+            bids_dir,
+            config.execution.participant_label,
+            need_T1w=False,
         )
 
     # Setup directories

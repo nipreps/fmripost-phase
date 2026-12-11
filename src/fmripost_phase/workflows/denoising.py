@@ -1,228 +1,109 @@
 """Denoising workflows."""
 
 
-def init_nordic_wf(
+def init_svht_wf(
     mem_gb: float,
-    name: str = 'nordic_wf',
+    name: str = 'svht_wf',
 ):
-    """Build a workflow to apply thermal denoising with NORDIC."""
+    """Build a workflow to remove thermal noise with svht_denoise.
+
+    svht_denoise's own complex mode (``-phase``) rotates the data onto the real axis,
+    removing the static and the dynamic (per-volume) phase, and returns only the real
+    part. That would discard the phase changes over time that fMRIPost-Phase analyzes.
+    Instead, the magnitude and phase are converted to real and imaginary parts, whose
+    noise is zero-mean Gaussian (so no variance-stabilizing transform is applied),
+    each part is denoised, and the result is converted back to magnitude and phase.
+
+    Workflow Graph
+        .. workflow::
+            :graph2use: orig
+            :simple_form: yes
+
+            from fmripost_phase.workflows.denoising import init_svht_wf
+
+            wf = init_svht_wf(mem_gb=1.0)
+
+    Inputs
+    ------
+    magnitude
+        Magnitude series
+    phase
+        Phase series, in radians (-pi to pi)
+
+    Outputs
+    -------
+    magnitude
+        Denoised magnitude series
+    phase
+        Denoised phase series, in radians (-pi to pi)
+    """
     from fmriprep.utils.bids import dismiss_echo
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-    from niworkflows.interfaces.reportlets.masks import ROIsPlot
-
-    from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.denoising import NORDIC
-    from fmripost_phase.utils.utils import clean_datasinks
-
-    workflow = Workflow(name=name)
-    inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'magnitude',
-                'phase',
-                'magnitude_norf',
-                'phase_norf',
-            ],
-        ),
-        name='inputnode',
-    )
-    outputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'magnitude',
-                'phase',
-            ],
-        ),
-        name='outputnode',
-    )
-
-    denoise = pe.Node(
-        NORDIC(
-            algorithm='nordic',
-            save_gfactor_map=True,
-        ),
-        name='denoise',
-        mem_gb=mem_gb,
-    )
-    workflow.connect([
-        (inputnode, denoise, [
-            ('magnitude', 'magnitude'),
-            ('phase', 'phase'),
-            ('magnitude_norf', 'magnitude_norf'),
-            ('phase_norf', 'phase_norf'),
-        ]),
-        (denoise, outputnode, [
-            ('magnitude', 'magnitude'),
-            ('phase', 'phase'),
-        ]),
-    ])  # fmt:skip
-
-    # Generate reportlet (G-Factor)
-    gfactor_plot = pe.Node(
-        ROIsPlot(),
-        name='gfactor_plot',
-        mem_gb=mem_gb,
-    )
-    ds_report_gfactor = pe.Node(
-        DerivativesDataSink(desc='gfactor', dismiss_entities=dismiss_echo()),
-        name='ds_report_gfactor',
-        run_without_submitting=True,
-        mem_gb=mem_gb,
-    )
-    workflow.connect([
-        (denoise, gfactor_plot, [('gfactor', 'in_file')]),
-        (gfactor_plot, ds_report_gfactor, [('out_report', 'in_file')]),
-    ])  # fmt:skip
-
-    # Generate reportlet (Number of components removed)
-    n_components_removed_plot = pe.Node(
-        ROIsPlot(),
-        name='n_components_removed_plot',
-        mem_gb=mem_gb,
-    )
-    ds_report_n_components_removed = pe.Node(
-        DerivativesDataSink(desc='componentsremoved', dismiss_entities=dismiss_echo()),
-        name='ds_report_n_components_removed',
-        run_without_submitting=True,
-        mem_gb=mem_gb,
-    )
-    workflow.connect([
-        (denoise, n_components_removed_plot, [('n_components_removed', 'in_file')]),
-        (n_components_removed_plot, ds_report_n_components_removed, [('out_report', 'in_file')]),
-    ])  # fmt:skip
-
-    # Generate reportlet (Noise)
-    noise_plot = pe.Node(
-        ROIsPlot(),
-        name='noise_plot',
-        mem_gb=mem_gb,
-    )
-    ds_report_noise = pe.Node(
-        DerivativesDataSink(desc='thermalnoise', dismiss_entities=dismiss_echo()),
-        name='ds_report_noise',
-        run_without_submitting=True,
-        mem_gb=mem_gb,
-    )
-    workflow.connect([
-        (denoise, noise_plot, [('noise', 'in_file')]),
-        (noise_plot, ds_report_noise, [('out_report', 'in_file')]),
-    ])  # fmt:skip
-
-    return clean_datasinks(workflow)
-
-
-def init_dwidenoise_wf(
-    mem_gb: float,
-    name: str = 'dwidenoise_wf',
-):
-    """Build a workflow to apply thermal denoising with dwidenoise."""
-    from fmriprep.utils.bids import dismiss_echo
-    from nipype.interfaces import utility as niu
-    from nipype.pipeline import engine as pe
-    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-    from niworkflows.interfaces.reportlets.masks import ROIsPlot
 
     from fmripost_phase import config
     from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.complex import (
-        ComplexToMagnitude,
-        ComplexToPhase,
-        PolarToComplex,
-    )
-    from fmripost_phase.interfaces.denoising import DWIDenoise
+    from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian
+    from fmripost_phase.interfaces.denoising import SVHTDenoise, ThermalNoisePlot
     from fmripost_phase.utils.utils import clean_datasinks
 
-    omp_nthreads = config.nipype.omp_nthreads
+    omp_nthreads = config.nipype.omp_nthreads or 1
 
     workflow = Workflow(name=name)
     inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'magnitude',
-                'phase',
-                'magnitude_norf',
-                'phase_norf',
-            ],
-        ),
+        niu.IdentityInterface(fields=['magnitude', 'phase']),
         name='inputnode',
     )
     outputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'magnitude',
-                'phase',
-            ],
-        ),
+        niu.IdentityInterface(fields=['magnitude', 'phase']),
         name='outputnode',
     )
 
-    # Phase data are already in radians (-pi to pi)
-    combine_complex = pe.Node(
-        PolarToComplex(),
-        name='combine_complex',
-        n_procs=omp_nthreads,
-    )
+    to_cartesian = pe.Node(PolarToCartesian(), name='to_cartesian', mem_gb=mem_gb)
+    to_polar = pe.Node(CartesianToPolar(), name='to_polar', mem_gb=mem_gb)
     workflow.connect([
-        (inputnode, combine_complex, [
-            ('magnitude', 'mag_file'),
-            ('phase', 'phase_file'),
+        (inputnode, to_cartesian, [
+            ('magnitude', 'magnitude'),
+            ('phase', 'phase'),
+        ]),
+        (to_polar, outputnode, [
+            ('magnitude', 'magnitude'),
+            ('phase', 'phase'),
         ]),
     ])  # fmt:skip
 
-    denoise = pe.Node(
-        DWIDenoise(),
-        name='denoise',
-        mem_gb=mem_gb,
-    )
-    workflow.connect([(combine_complex, denoise, [('out_file', 'in_file')])])
+    merge_noise = pe.Node(niu.Merge(2), name='merge_noise', run_without_submitting=True)
+    merge_rank = pe.Node(niu.Merge(2), name='merge_rank', run_without_submitting=True)
+    for i, part in enumerate(('real', 'imaginary'), start=1):
+        denoise = pe.Node(
+            # The real and imaginary parts are signed, with Gaussian noise
+            SVHTDenoise(vst=False, nthreads=omp_nthreads),
+            name=f'denoise_{part}',
+            n_procs=omp_nthreads,
+            mem_gb=mem_gb,
+        )
+        workflow.connect([
+            (to_cartesian, denoise, [(part, 'in_file')]),
+            (denoise, to_polar, [('out_file', part)]),
+            (denoise, merge_noise, [('noise_image', f'in{i}')]),
+            (denoise, merge_rank, [('rank_image', f'in{i}')]),
+        ])  # fmt:skip
 
-    complex_to_magnitude = pe.Node(
-        ComplexToMagnitude(),
-        name='complex_to_magnitude',
-        n_procs=omp_nthreads,
-    )
-    workflow.connect([
-        (denoise, complex_to_magnitude, [('out_file', 'complex_file')]),
-        (complex_to_magnitude, outputnode, [('out_file', 'magnitude')]),
-    ])  # fmt:skip
-
-    complex_to_phase = pe.Node(
-        ComplexToPhase(),
-        name='complex_to_phase',
-        n_procs=omp_nthreads,
-    )
-    workflow.connect([
-        (denoise, complex_to_phase, [('out_file', 'complex_file')]),
-        (complex_to_phase, outputnode, [('out_file', 'phase')]),
-    ])  # fmt:skip
-
-    # I think the noise map needs to be rescaled (divide by sqrt(2))
-    rescale_noise = pe.Node(
-        niu.Apply(
-            expr='i / sqrt(2)',
-            output_name='out_file',
-        ),
-        name='rescale_noise',
-    )
-    workflow.connect([(denoise, rescale_noise, [('noise', 'in_file')])])
-
-    # Generate reportlet (Noise)
-    noise_plot = pe.Node(
-        ROIsPlot(),
-        name='noise_plot',
-        mem_gb=mem_gb,
-    )
+    plot_noise = pe.Node(ThermalNoisePlot(), name='plot_noise')
     ds_report_noise = pe.Node(
-        DerivativesDataSink(desc='thermalnoise', dismiss_entities=dismiss_echo()),
+        DerivativesDataSink(
+            desc='thermalnoise',
+            datatype='figures',
+            dismiss_entities=dismiss_echo(),
+        ),
         name='ds_report_noise',
         run_without_submitting=True,
-        mem_gb=mem_gb,
     )
     workflow.connect([
-        (rescale_noise, noise_plot, [('out_file', 'in_file')]),
-        (noise_plot, ds_report_noise, [('out_report', 'in_file')]),
+        (merge_noise, plot_noise, [('out', 'noise_files')]),
+        (merge_rank, plot_noise, [('out', 'rank_files')]),
+        (plot_noise, ds_report_noise, [('out_file', 'in_file')]),
     ])  # fmt:skip
 
     return clean_datasinks(workflow)
