@@ -38,15 +38,19 @@ def init_bold_confs_wf(
     regressors in a :abbr:`GLM (general linear model)`.
     The following confounds are calculated, with column headings in parentheses:
 
-    #. HighCor (``h_comp_cor_XX``), from the phase data in BOLD reference space,
-       and the mean phase within the HighCor mask (``highcor``)
+    #. HighCor (``h_comp_cor_XX``; Curtis & Menon, 2014): principal components of the
+       magnitude in the voxels whose magnitude and phase time series are the most
+       correlated (see :class:`~fmripost_phase.interfaces.highcor.HighCor`),
+       and the mean phase within these voxels (``highcor``)
     #. Respiration estimated from the phase data, slice by slice (``phase_resp``),
        and its respiration variation (``phase_resp_rv``), if ``respiration`` is set
 
-    Prior to estimating hCompCor, non-steady-state volumes are
+    Prior to estimating HighCor, non-steady-state volumes are
     censored and high-pass filtered using a :abbr:`DCT (discrete cosine transform)` basis.
     The cosine basis, as well as one regressor per censored volume, are included
     for convenience.
+    The magnitude (``inputnode.magnitude``) and phase (``inputnode.phase``) series in
+    BOLD reference space must have gone through the same transforms.
 
     Parameters
     ----------
@@ -63,23 +67,31 @@ def init_bold_confs_wf(
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.images import SignalExtraction
-    from niworkflows.interfaces.patches import RobustTCompCor as TCompCor
     from niworkflows.interfaces.utility import TSV2JSON
 
     from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.confounds import GatherConfounds
+    from fmripost_phase.interfaces.highcor import VARIANCE, HighCor
     from fmripost_phase.interfaces.plotting import HighCorROIPlot, HighCorVariancePlot
     from fmripost_phase.utils.utils import clean_datasinks
 
     workflow = Workflow(name=name)
     workflow.__desc__ = """\
-HighCor confounds [@highcor] were calculated from the phase data in BOLD reference space.
-The voxels with the highest temporal variance of the phase within the brain mask (the top
-2%) were selected, and principal components of their time series were extracted, as in
-*tCompCor* [@compcor], after high-pass filtering with a discrete cosine basis and the
-removal of non-steady-state volumes.
-The mean phase within the same voxels was also extracted.
+HighCor confounds [@highcor] were calculated from the magnitude and phase data, both
+resampled to BOLD reference space with the head-motion transforms, after the removal of
+non-steady-state volumes.
+The phase of every voxel was unwrapped in time and linearly detrended, both series were
+high-pass filtered with a discrete cosine basis (128 s cutoff), and the Pearson correlation
+between the magnitude and phase time series was calculated in every voxel of the brain
+mask.
+The 2% of the voxels with the highest absolute correlation were selected, and principal
+components of their (high-pass filtered and variance-normalized) magnitude time series
+were extracted [as in *CompCor*, @compcor], retaining the components that explained
+up to 80% of the variance.
+Unlike in the original method, voxels correlated with the task design were not
+excluded.
+The mean phase within the selected voxels was also extracted.
 
 """
     if respiration:
@@ -103,6 +115,7 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
     inputnode = pe.Node(
         niu.IdentityInterface(
             fields=[
+                'magnitude',
                 'phase',
                 'bold_mask',
                 'boldref',
@@ -125,24 +138,24 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
     )
 
     highcor = pe.Node(
-        TCompCor(
+        HighCor(
             components_file='highcor.tsv',
             header_prefix='h_comp_cor_',
             pre_filter='cosine',
             save_pre_filter=True,
             save_metadata=True,
-            percentile_threshold=0.02,
             failure_mode='NaN',
         ),
         name='highcor',
-        mem_gb=mem_gb,
+        # The magnitude and phase series are both held in memory
+        mem_gb=mem_gb * 2,
     )
 
-    # Set number of components
+    # Set number of components (80% of the variance, as in Curtis & Menon, 2014)
     if regressors_all_comps:
         highcor.inputs.num_components = 'all'
     else:
-        highcor.inputs.variance_threshold = 0.5
+        highcor.inputs.variance_threshold = VARIANCE
 
     # Set TR if present
     if 'RepetitionTime' in metadata:
@@ -201,7 +214,8 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
 
     workflow.connect([
         (inputnode, highcor, [
-            ('phase', 'realigned_file'),
+            ('magnitude', 'realigned_file'),
+            ('phase', 'phase_file'),
             ('skip_vols', 'ignore_initial_volumes'),
             ('bold_mask', 'mask_files'),
         ]),

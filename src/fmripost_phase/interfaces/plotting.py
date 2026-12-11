@@ -49,7 +49,7 @@ class _HighCorROIPlotOutputSpec(TraitedSpec):
 class HighCorROIPlot(SimpleInterface):
     """Show the HighCor voxels as a filled overlay, with the brain mask as a contour.
 
-    HighCor voxels are scattered and mostly single voxels, so outlining each one
+    HighCor voxels are often scattered single voxels, so outlining each one
     (as ROI contour plots do) hides their distribution.
     The figure title gives the number of voxels and the fraction near the mask edge.
     """
@@ -110,7 +110,7 @@ class HighCorROIPlot(SimpleInterface):
 
         fig.suptitle(
             (
-                f'HighCor voxels (cyan, filled): {n_rois} voxels '
+                f'HighCor voxels (highest |magnitude-phase correlation|; cyan): {n_rois} voxels '
                 f'({n_rois / max(int(mask.sum()), 1):.1%} of the brain mask, red contour); '
                 f'{edge_frac:.0%} lie within 2 voxels of the mask edge'
             ),
@@ -128,7 +128,7 @@ class HighCorROIPlot(SimpleInterface):
 class _HighCorVariancePlotInputSpec(BaseInterfaceInputSpec):
     metadata_file = File(exists=True, mandatory=True, desc='TCompCor component metadata')
     variance_thresholds = traits.Tuple(
-        (0.5, 0.7, 0.9),
+        (0.5, 0.8, 0.9),
         traits.Float,
         traits.Float,
         traits.Float,

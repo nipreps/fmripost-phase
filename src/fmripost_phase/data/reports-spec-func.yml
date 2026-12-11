@@ -11,16 +11,19 @@ sections:
   - bids: {datatype: figures, desc: rois, suffix: bold}
     subtitle: Brain mask and HighCor regions of interest
     caption: The HighCor voxels (cyan, filled) are the 2% of the brain-mask voxels (red
-      contour) with the highest temporal variance of the phase. Phase noise is inversely
-      proportional to the magnitude, so these voxels often lie at the edge of the brain,
-      near air-tissue boundaries and in large vessels. The title gives the number of
-      voxels and the fraction of them within 2 voxels of the edge of the mask.
+      contour) whose magnitude and phase time series are the most correlated
+      (Curtis and Menon, 2014). Motion, cardiac and respiratory effects, and flow in
+      large veins change both the magnitude and the phase, so these voxels mostly hold
+      confounds; they often lie near the ventricles, in large veins, and at the edge
+      of the brain. The title gives the number of voxels and the fraction of them
+      within 2 voxels of the edge of the mask.
   - bids: {datatype: figures, desc: highcorvar, suffix: bold}
     subtitle: Variance explained by the HighCor components
-    caption: The cumulative variance of the phase in the HighCor voxels explained by the
-      first k HighCor components, with k on a log scale. The dots mark the number of
-      components needed to explain 50, 70 and 90 percent of the variance, and the dashed
-      line the number retained as confounds.
+    caption: The cumulative variance of the magnitude in the HighCor voxels explained by
+      the first k HighCor components, with k on a log scale. The dots mark the number of
+      components needed to explain 50, 80, and 90 percent of the variance, and the
+      dashed line the number retained as confounds (up to 80% of the variance, as in
+      Curtis and Menon, 2014).
   - bids: {datatype: figures, desc: respiration, suffix: bold}
     subtitle: Respiration estimated from the phase
     caption: The respiratory waveform estimated from the phase, slice by slice, without a

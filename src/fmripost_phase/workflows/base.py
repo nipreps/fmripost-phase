@@ -663,6 +663,16 @@ def init_single_run_wf(bold_file):
     )
     workflow.connect([(unwrap_phase, phase_boldref_wf, [('unwrapped', 'inputnode.bold_file')])])
 
+    # HighCor correlates the magnitude and phase of every voxel, so the magnitude goes
+    # through exactly the phase's transforms (head motion only, no slice timing
+    # correction or fieldmap), keeping both series on the same grid and sampling times.
+    mag_highcor_wf = _init_resample_wf(
+        'mag_highcor_wf',
+        motion_correct=True,
+        target='boldref',
+    )
+    workflow.connect([(denoise_buffer, mag_highcor_wf, [('magnitude', 'inputnode.bold_file')])])
+
     # XXX: Maybe move these derivatives to a separate workflow.
     if config.workflow.retroicor:
         # Run RETROICOR on the magnitude and phase data
@@ -756,6 +766,7 @@ def init_single_run_wf(bold_file):
             ('boldref', 'inputnode.boldref'),
         ]),
         (phase_boldref_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.phase')]),
+        (mag_highcor_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.magnitude')]),
         (denoise_buffer, bold_confounds_wf, [
             ('magnitude', 'inputnode.magnitude_native'),
             ('phase', 'inputnode.phase_native'),
