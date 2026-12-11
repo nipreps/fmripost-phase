@@ -79,6 +79,7 @@ def _write_skeleton(raw_root, deriv_root):
     deriv_func.mkdir(parents=True)
     deriv_anat.mkdir(parents=True)
     mask.to_filename(deriv_func / 'sub-01_task-rest_desc-brain_mask.nii.gz')
+    mask.to_filename(deriv_func / 'sub-01_task-rest_desc-hmc_boldref.nii.gz')
     columns = ['trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', 'rot_z']
     rows = ['\t'.join(['0'] * len(columns))] * bold.shape[3]
     (deriv_func / 'sub-01_task-rest_desc-confounds_timeseries.tsv').write_text(

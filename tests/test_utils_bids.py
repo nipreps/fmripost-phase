@@ -30,6 +30,8 @@ def _make_fmriprep_derivatives(root):
         'sub-01/anat/sub-01_desc-brain_mask.nii.gz',
         'sub-01/anat/sub-01_from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5',
         'sub-01/func/sub-01_task-rest_desc-brain_mask.nii.gz',
+        'sub-01/func/sub-01_task-rest_desc-hmc_boldref.nii.gz',
+        'sub-01/func/sub-01_task-rest_desc-coreg_boldref.nii.gz',
         'sub-01/func/sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-brain_mask.nii.gz',
         'sub-01/func/sub-01_task-rest_desc-confounds_timeseries.tsv',
         'sub-01/func/sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt',
@@ -74,6 +76,8 @@ def test_collect_derivatives_from_path(tmp_path):
     anat_dir = deriv_dir / 'sub-01' / 'anat'
     # The native-space mask, not the one in a standard space
     assert derivs['bold_mask_native'] == str(func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz')
+    # The head-motion correction reference, on the same grid as the mask
+    assert derivs['bold_boldref'] == str(func_dir / 'sub-01_task-rest_desc-hmc_boldref.nii.gz')
     assert derivs['bold_confounds'] == str(
         func_dir / 'sub-01_task-rest_desc-confounds_timeseries.tsv'
     )

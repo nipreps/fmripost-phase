@@ -374,7 +374,7 @@ def init_single_run_wf(bold_file):
     if not functional_cache['bold_phase_raw']:
         raise ValueError(f'No phase data found for {bold_file}.')
 
-    for required in ('bold_hmc', 'bold_mask_native'):
+    for required in ('bold_hmc', 'bold_mask_native', 'bold_boldref'):
         if not functional_cache[required]:
             raise ValueError(f'No {required} derivative found for {bold_file}.')
 
@@ -404,6 +404,7 @@ def init_single_run_wf(bold_file):
                 'hmc',
                 'boldref2fmap',
                 'bold_mask',
+                'boldref',
                 'boldref2anat_xfm',
                 # field map
                 'fmap_ref',
@@ -425,6 +426,7 @@ def init_single_run_wf(bold_file):
     inputnode.inputs.hmc = functional_cache['bold_hmc']
     inputnode.inputs.boldref2fmap = functional_cache['boldref2fmap']
     inputnode.inputs.bold_mask = functional_cache['bold_mask_native']
+    inputnode.inputs.boldref = functional_cache['bold_boldref']
     inputnode.inputs.boldref2anat_xfm = functional_cache['boldref2anat']
     inputnode.inputs.anat_preproc = functional_cache['anat_preproc']
     inputnode.inputs.anat_mask = functional_cache['anat_mask']
@@ -733,7 +735,10 @@ def init_single_run_wf(bold_file):
     )
     bold_confounds_wf.inputs.inputnode.skip_vols = skip_vols
     workflow.connect([
-        (inputnode, bold_confounds_wf, [('bold_mask', 'inputnode.bold_mask')]),
+        (inputnode, bold_confounds_wf, [
+            ('bold_mask', 'inputnode.bold_mask'),
+            ('boldref', 'inputnode.boldref'),
+        ]),
         (phase_boldref_wf, bold_confounds_wf, [('outputnode.bold_file', 'inputnode.phase')]),
     ])  # fmt:skip
 

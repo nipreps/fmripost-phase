@@ -69,6 +69,7 @@ def init_bold_confs_wf(
             fields=[
                 'phase',
                 'bold_mask',
+                'boldref',
                 'skip_vols',
             ],
         ),
@@ -165,8 +166,10 @@ def init_bold_confs_wf(
             ('skip_vols', 'ignore_initial_volumes'),
             ('bold_mask', 'mask_files'),
         ]),
+        (inputnode, signals, [('phase', 'in_file')]),
         (highcor, signals, [('high_variance_masks', 'label_files')]),
         (signals, concat, [('out_file', 'signals')]),
+        (concat, outputnode, [('confounds_file', 'confounds_file')]),
         (highcor, concat, [
             ('components_file', 'highcor'),
             ('pre_filter_file', 'cos_basis'),
@@ -175,6 +178,10 @@ def init_bold_confs_wf(
         (hcc_metadata_filter, hcc_metadata_fmt, [('out_file', 'in_file')]),
         (hcc_metadata_fmt, outputnode, [('output', 'confounds_metadata')]),
         (highcor, outputnode, [('high_variance_masks', 'highcor_mask')]),
+        (inputnode, rois_plot, [
+            ('boldref', 'in_file'),
+            ('bold_mask', 'in_mask'),
+        ]),
         (highcor, rois_plot, [('high_variance_masks', 'in_rois')]),
         (rois_plot, ds_report_bold_rois, [('out_report', 'in_file')]),
         (highcor, compcor_plot, [(('metadata_file', listify), 'metadata_files')]),

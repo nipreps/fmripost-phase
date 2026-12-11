@@ -73,6 +73,23 @@
                     ".nii"
                 ]
             },
+            "bold_boldref": {
+                "datatype": "func",
+                "echo": null,
+                "part": [
+                    "mag",
+                    null
+                ],
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "hmc",
+                "suffix": "boldref",
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
             "anat_preproc": {
                 "datatype": "anat",
                 "run": null,
