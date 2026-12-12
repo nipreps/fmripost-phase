@@ -3,7 +3,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/fmripost-phase.svg)](https://pypi.org/project/fmripost-phase/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/fmripost-phase.svg)](https://pypi.org/project/fmripost-phase/)
 [![Docker Image](https://img.shields.io/badge/docker-nipreps/fmripost--phase-brightgreen.svg?logo=docker&style=flat)](https://hub.docker.com/r/nipreps/fmripost-phase/tags)
-[![Documentation](https://readthedocs.org/projects/fmripost-phase/badge/?version=latest)](https://fmripost-phase.readthedocs.io/latest/)
+[![Documentation](https://readthedocs.org/projects/fmripost-phase/badge/?version=latest)](https://fmripost-phase.readthedocs.io/en/latest/)
 [![Test Status](https://github.com/nipreps/fmripost-phase/actions/workflows/test.yml/badge.svg)](https://github.com/nipreps/fmripost-phase/actions/workflows/test.yml)
 [![Codecov](https://codecov.io/gh/nipreps/fmripost-phase/branch/main/graph/badge.svg)](https://app.codecov.io/gh/nipreps/fmripost-phase)
 [![License](https://img.shields.io/github/license/nipreps/fmripost-phase)](https://github.com/nipreps/fmripost-phase/blob/main/LICENSE)
@@ -57,7 +57,7 @@ The Python package is on PyPI, but the external tools it runs
 pip install fmripost-phase
 ```
 
-See the [installation guide](https://fmripost-phase.readthedocs.io/latest/installation.html)
+See the [installation guide](https://fmripost-phase.readthedocs.io/en/latest/installation.html)
 for details.
 
 ## Usage
@@ -71,7 +71,7 @@ fmripost-phase /data/bids /data/derivatives/fmripost-phase participant \
 
 With Docker, mount the data folders into the container and pass the same arguments
 after the image name.
-See the [usage notes](https://fmripost-phase.readthedocs.io/latest/usage.html)
+See the [usage notes](https://fmripost-phase.readthedocs.io/en/latest/usage.html)
 for every option.
 
 ## Documentation
