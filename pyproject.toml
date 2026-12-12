@@ -52,7 +52,7 @@ dependencies = [
 dynamic = ["version"]
 
 [project.urls]
-Documentation = "https://github.com/nipreps/fmripost-phase#readme"
+Documentation = "https://fmripost-phase.readthedocs.io"
 Issues = "https://github.com/nipreps/fmripost-phase/issues"
 Source = "https://github.com/nipreps/fmripost-phase"
 
