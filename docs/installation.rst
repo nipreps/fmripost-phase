@@ -30,7 +30,7 @@ not handled by the Python's packaging system (Pypi):
 - `ROMEO <https://github.com/korbinian90/ROMEO>`_ (version 3.2.8)
 - `LayNii <https://github.com/layerfMRI/LAYNII>`_ (version 2.10.0)
 - `svht_denoise <https://github.com/PennLINC/svht_denoise>`_ (for ``--thermal-denoise-method svht``)
-- `bids-validator <https://github.com/bids-standard/bids-validator>`_ (version 1.14.10)
+- `bids-validator-deno <https://github.com/bids-standard/bids-validator>`_ (version 3.1.1)
 
 Not running on a local machine? - Data transfer
 ===============================================
