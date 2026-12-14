@@ -29,11 +29,13 @@ import numpy as np
 from nipype.interfaces.base import (
     BaseInterfaceInputSpec,
     File,
+    InputMultiObject,
     SimpleInterface,
     TraitedSpec,
     isdefined,
     traits,
 )
+from scipy import ndimage
 
 
 class _VSHARPInputSpec(BaseInterfaceInputSpec):
@@ -172,6 +174,107 @@ def _run_qsmxt(args, n_threads, cwd):
             f'qsmxt {" ".join(str(arg) for arg in args[:2])} failed '
             f'(exit code {result.returncode}):\n{result.stderr[-4000:]}'
         )
+
+
+class _MaskToRawInputSpec(BaseInterfaceInputSpec):
+    mask_file = File(
+        exists=True,
+        mandatory=True,
+        desc="fMRIPrep's brain mask, on its (distortion-corrected) BOLD reference",
+    )
+    bold_file = File(exists=True, mandatory=True, desc='Raw BOLD series, for its grid')
+    metadata = traits.Dict(
+        mandatory=True,
+        desc='Metadata of the BOLD series (phase encoding, readout time)',
+    )
+    run2fmap_xfm = File(exists=True, desc='Transform from the run boldref to the fieldmap')
+    fmap_coeffs = InputMultiObject(
+        File(exists=True),
+        desc='B-spline coefficients of the fieldmap fMRIPrep corrected the run with',
+    )
+    fallback_trt = traits.Either(
+        None,
+        'estimated',
+        traits.Float,
+        usedefault=True,
+        desc="fMRIPrep's --fallback-total-readout-time, for missing readout metadata",
+    )
+    erode = traits.Int(1, usedefault=True, desc='Voxels to erode the mask by')
+
+
+class _MaskToRawOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='Brain mask on the raw grid, with its distortions')
+
+
+class MaskToRaw(SimpleInterface):
+    """Bring fMRIPrep's brain mask onto the raw grid of a run, with its distortions.
+
+    fMRIPrep's mask is on its BOLD reference, which is distortion-corrected when a
+    fieldmap was applied, while QSM is reconstructed from the raw, distorted data.
+    An image of its own voxel coordinates on the raw grid is resampled to the BOLD
+    reference as the BOLD series is (with :class:`~.nipost.NiPostResample`, without head
+    motion), which gives, for each voxel of the reference, the raw voxel it is sampled
+    from. That mapping is inverted
+    (:func:`~fmripost_phase.utils.qsm.invert_mapping`) to bring the mask onto the raw
+    grid. Without a fieldmap, the mask is only resampled to the raw grid.
+    The mask is then eroded, as in Kiersnowski et al. (2025).
+    """
+
+    input_spec = _MaskToRawInputSpec
+    output_spec = _MaskToRawOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.interfaces.nipost import NiPostResample
+        from fmripost_phase.utils.qsm import invert_mapping
+
+        raw = nb.load(self.inputs.bold_file)
+        shape = raw.shape[:3]
+        mask_img = nb.load(self.inputs.mask_file)
+
+        coordinates = np.stack(
+            np.meshgrid(*[np.arange(n, dtype=np.float32) for n in shape], indexing='ij'),
+            axis=-1,
+        )
+        coords_file = os.path.abspath('raw_coordinates.nii.gz')
+        nb.Nifti1Image(coordinates, raw.affine).to_filename(coords_file)
+
+        resample = NiPostResample(
+            bold_file=coords_file,
+            metadata=self.inputs.metadata,
+            target_ref=self.inputs.mask_file,
+            fallback_trt=self.inputs.fallback_trt,
+            order=1,
+        )
+        if self.inputs.fmap_coeffs:
+            resample.inputs.fmap_coeffs = self.inputs.fmap_coeffs
+            resample.inputs.run2fmap_xfm = self.inputs.run2fmap_xfm
+
+        mapped = nb.load(resample.run(cwd=runtime.cwd).outputs.out_file).get_fdata()
+        mask, residual = invert_mapping(
+            mapped,
+            np.asanyarray(mask_img.dataobj) > 0,
+            mask_img.affine,
+            raw.affine,
+            shape,
+        )
+        # Where the distortion folds the image, the mapping cannot be inverted
+        unresolved = mask & (residual > 0.5)
+        if unresolved.any():
+            runtime.stdout = (
+                f'{unresolved.sum()} voxels of the mask ({unresolved.mean() * 100:.2f}% of '
+                'the grid) could not be mapped back to the raw grid accurately.'
+            )
+
+        if self.inputs.erode:
+            mask = ndimage.binary_erosion(mask, iterations=self.inputs.erode)
+
+        self._results['out_file'] = _write(
+            mask,
+            raw.affine,
+            os.path.abspath('qsm_raw_mask.nii.gz'),
+            dtype=np.uint8,
+        )
+        return runtime
 
 
 class _QSMSeriesInputSpec(BaseInterfaceInputSpec):

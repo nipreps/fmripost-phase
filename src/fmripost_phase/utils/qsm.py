@@ -554,3 +554,52 @@ def qsm_workers(n_threads, threads_per_volume, n_vols):
     """
     threads = max(1, min(threads_per_volume, n_threads))
     return threads, max(1, min(n_vols, n_threads // threads))
+
+
+def invert_mapping(mapped, mask, target_affine, source_affine, source_shape, iterations=20):
+    """Bring a mask from a corrected grid onto the source grid it was resampled from.
+
+    ``mapped`` gives, for each voxel of the corrected (target) grid, the source voxel
+    coordinates it was sampled from (shape ``(*target_shape, 3)``), as the resampling
+    with distortion correction maps them. For each source voxel, the target voxel
+    mapped onto it is found by fixed-point iteration, from the affine mapping between
+    the grids, which converges where the distortion does not fold the image.
+
+    Returns
+    -------
+    mask : :obj:`numpy.ndarray`
+        The mask on the source grid (boolean), with nearest-neighbor interpolation.
+    residual : :obj:`numpy.ndarray`
+        The distance, in source voxels, between each source voxel and where its target
+        voxel is mapped to.
+    """
+    # Target voxel -> source voxel, without the distortion
+    affine = np.linalg.inv(source_affine) @ target_affine
+    to_target = np.linalg.inv(affine)
+    source = np.stack(
+        np.meshgrid(*[np.arange(n, dtype=float) for n in source_shape], indexing='ij'),
+    ).reshape(3, -1)
+    target = to_target[:3, :3] @ source + to_target[:3, 3:]
+    mapped = np.moveaxis(np.asarray(mapped, dtype=float), -1, 0)
+
+    def land(target):
+        return np.stack(
+            [
+                ndimage.map_coordinates(component, target, order=1, mode='nearest')
+                for component in mapped
+            ]
+        )
+
+    for _ in range(iterations):
+        target = target + to_target[:3, :3] @ (source - land(target))
+
+    landed = land(target)
+    residual = np.linalg.norm(source - landed, axis=0).reshape(source_shape)
+    values = ndimage.map_coordinates(
+        np.asarray(mask, dtype=float),
+        target,
+        order=0,
+        mode='constant',
+        cval=0.0,
+    )
+    return values.reshape(source_shape) > 0.5, residual

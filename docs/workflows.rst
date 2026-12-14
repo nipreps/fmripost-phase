@@ -205,11 +205,14 @@ so that its slices are the acquired slices, and B0 has its direction in the scan
    ``SliceEncodingDirection``), which also removes phase offsets that change from slice
    to slice in 2D EPI, then 3D V-SHARP, both with kernel radii from 20 mm down, then
    projection onto dipole fields (``qsmxt bgremove pdf``).
-3. **Masks**: the brain mask (from the run's temporal mean magnitude of the first echo,
-   after head-motion correction, with Nilearn, eroded by one voxel), moved with the head
-   into each volume with the inverse of fMRIPrep's head-motion transform, is restricted to the voxels whose inverse noise is
-   at least its mean over the field of view, and whose local field gradient is at most
-   13 standard deviations above its geometric mean.
+3. **Masks**: fMRIPrep's brain mask is brought onto the raw grid and eroded by one voxel.
+   If fMRIPrep corrected the run's distortions with a fieldmap, its mask is on the
+   corrected BOLD reference, so it is moved back into the distorted raw space, by
+   inverting the mapping of the distortion correction (resampled as fMRIPrep resamples
+   the BOLD series). The mask is moved with the head into each volume with the inverse
+   of fMRIPrep's head-motion transform, and restricted to the voxels whose inverse noise
+   is at least its mean over the field of view, and whose local field gradient is at
+   most 13 standard deviations above its geometric mean.
 4. **Dipole inversion**: nonlinear total variation (FANSI, ``qsmxt invert fansi``,
    regularization 2e-4, unit weights). With two-pass masking (the default), the inversion
    is repeated with the holes of the mask filled, and fills them.

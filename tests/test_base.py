@@ -261,6 +261,14 @@ def test_init_single_run_wf_qsm(phase_config):
     assert qsm_series.inputs.field_strength == 3.0
     assert qsm_series.inputs.two_pass is True
     assert qsm_series.inputs.threads_per_volume == 1
+    # fMRIPrep's brain mask, brought onto the raw grid; no fieldmap was applied
+    qsm_mask = run_wf.get_node('qsm_mask')
+    assert qsm_mask.inputs.mask_file.endswith('_desc-brain_mask.nii.gz')
+    assert qsm_mask.inputs.bold_file == _bold_file()
+    assert qsm_mask.inputs.erode == 1
+    assert not qsm_mask.inputs.fmap_coeffs
+    edge = run_wf._graph.get_edge_data(qsm_mask, qsm_series)
+    assert ('out_file', 'mask_file') in edge['connect']
     assert qsm_series.inputs.n_threads == qsm_series.n_procs
     assert qsm_series.inputs.slice_encoding_direction == 'k'
     assert qsm_series.inputs.phase[0].endswith('_part-phase_bold.nii.gz')
@@ -313,6 +321,19 @@ def test_init_single_run_wf_epi_qsm_only(phase_config):
     assert not [name for name in run_wf.list_node_names() if name.startswith('ds_fQSM')]
     assert run_wf.get_node('fQSM_carpet_wf') is None
     assert 'karsa2020' not in run_wf.__desc__
+
+
+def test_init_single_run_wf_qsm_fieldmap(phase_config):
+    """With a fieldmap, fMRIPrep's mask is brought back into the distorted raw space."""
+    _write_fieldmap(config.execution.derivatives['fmriprep'])
+    phase_config.workflow.ignore = ['fmap-jacobian']
+    phase_config.workflow.fqsm = True
+    _set_metadata(MagneticFieldStrength=3, SliceEncodingDirection='k')
+    run_wf = init_single_run_wf(_bold_file())
+
+    qsm_mask = run_wf.get_node('qsm_mask')
+    assert qsm_mask.inputs.fmap_coeffs[0].endswith('_desc-coeff_fieldmap.nii.gz')
+    assert qsm_mask.inputs.run2fmap_xfm.endswith('_to-auto00000_mode-image_xfm.txt')
 
 
 def test_init_single_run_wf_qsm_slice_direction(phase_config):

@@ -333,7 +333,7 @@ def init_single_run_wf(bold_file):
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
-    from fmripost_phase.interfaces.qsm import QSMSeries, QSMTemporalMean
+    from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
     from fmripost_phase.utils.bids import (
         CARPET_TEMPLATE,
@@ -729,6 +729,26 @@ def init_single_run_wf(bold_file):
         workflow.connect([(denoise_buffer, calc_laplacian, [('phase', 'in_file')])])
 
     if qsm:
+        # fMRIPrep's brain mask, brought onto the raw grid (with its distortions, if
+        # fMRIPrep corrected them with a fieldmap) and eroded by one voxel
+        qsm_mask = pe.Node(
+            MaskToRaw(
+                mask_file=run_inputs.bold_mask,
+                bold_file=qsm['magnitude'][0],
+                metadata=bold_metadata,
+                fallback_trt=generation.fallback_trt,
+            ),
+            name='qsm_mask',
+            mem_gb=mem_gb['filesize'],
+        )
+        if run_inputs.fmap_id:
+            coeffs = run_inputs.fieldmap['coeffs']
+            if not isinstance(coeffs, list | tuple):
+                coeffs = [coeffs]
+
+            qsm_mask.inputs.fmap_coeffs = list(coeffs)
+            qsm_mask.inputs.run2fmap_xfm = run_inputs.run2fmap
+
         # Reconstruct a susceptibility map from every volume, in the run's native space,
         # from the raw magnitude and phase of every echo. The phase is converted to
         # radians with the same scale for every echo, and the brain mask follows the head.
@@ -755,6 +775,7 @@ def init_single_run_wf(bold_file):
                 + omp_nthreads * bold_shape[0] * bold_shape[1] * bold_shape[2] * 1e3 / 1e9
             ),
         )
+        workflow.connect([(qsm_mask, qsm_series, [('out_file', 'mask_file')])])
 
     # Estimate respiration from the phase, slice by slice. This needs the slice times,
     # and is meant for multiband data, whose many slice groups per TR sample breathing
@@ -1156,6 +1177,7 @@ def init_single_run_wf(bold_file):
                 'two_pass': not config.workflow.qsm_one_pass,
                 'fqsm': bool(config.workflow.fqsm),
                 'epi_qsm': bool(config.workflow.epi_qsm),
+                'fieldmap': bool(run_inputs.fmap_id),
             }
             if qsm
             else None
@@ -1583,8 +1605,20 @@ as they do not measure signal intensity."""
     return '\n' + '\n\n'.join(paragraphs) + '\n\n'
 
 
-def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm):
+def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm, fieldmap=False):
     """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM)."""
+    if fieldmap:
+        mask = (
+            "*fMRIPrep*'s brain mask was brought back onto the grid of the raw data, with "
+            'their susceptibility distortions, by inverting the mapping of its distortion '
+            'correction, and eroded by one voxel.'
+        )
+    else:
+        mask = (
+            "*fMRIPrep*'s brain mask was resampled onto the grid of the raw data, and "
+            'eroded by one voxel.'
+        )
+
     text = """\
 Magnetic susceptibility was reconstructed from every volume, in the native space of the run
 (before head-motion correction), following @kiersnowski2025, with *QSMxT* [@qsmxt]."""
@@ -1599,17 +1633,16 @@ A field map was estimated from the raw phase data by Laplacian phase unwrapping
 [@schofield2003], divided by the echo time, with the inverse of the magnitude as its
 noise map."""
 
-    text += """
+    text += f"""
 The background field was removed with 2D V-SHARP in the slice planes, which also removes
 phase offsets that change from slice to slice, then 3D V-SHARP [@li2011vsharp;
 @wei2017joint], with kernel radii up to 20 mm, and projection onto dipole fields
 [@liu2011pdf].
-The brain mask, computed with *Nilearn* from the temporal mean magnitude of the first
-echo after head-motion correction, eroded by one voxel, and moved with the head into each
-volume with the inverse of its head-motion transform, was restricted to the voxels whose
-inverse noise was at least its mean over the field of view, and whose local field gradient
-was at most
-13 standard deviations above its geometric mean [@kiersnowski2025].
+{mask}
+It was moved with the head into each volume with the inverse of its head-motion transform,
+and restricted to the voxels whose inverse noise was at least its mean over the field of
+view, and whose local field gradient was at most 13 standard deviations above its
+geometric mean [@kiersnowski2025].
 The susceptibility was computed by nonlinear total variation (FANSI; @milovic2018fansi),
 with a regularization parameter of 2e-4 and unit weights."""
     if two_pass:

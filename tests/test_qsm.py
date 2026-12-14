@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from traits.api import TraitError
 
-from fmripost_phase.interfaces.qsm import VSHARP, QSMSeries, QSMTemporalMean
+from fmripost_phase.interfaces.qsm import VSHARP, MaskToRaw, QSMSeries, QSMTemporalMean
 from fmripost_phase.utils.qsm import (
     default_radii,
     mflg_mask,
@@ -512,3 +512,97 @@ def test_qsm_temporal_mean(tmp_path):
     mean = nb.load(result.outputs.out_file).get_fdata()
     assert mean[1, 1, 1] == pytest.approx(0.5)
     assert mean[0, 0, 0] == pytest.approx(2 / 3)
+
+
+def _distorted_box(tmp_path, pe_dir, hz=30):
+    """A box mask on a raw grid, and the same box after fMRIPrep's distortion correction."""
+    from fmripost_phase.interfaces.nipost import NiPostResample
+
+    shape = (32, 36, 20)
+    # LAS, as from most scanners, so the phase-encoding polarity is flipped by nipost
+    affine = np.diag([-2.5, 2.5, 2.5, 1.0])
+    affine[:3, 3] = [40.0, -45.0, -25.0]
+    box = np.zeros(shape, dtype=np.float32)
+    box[8:24, 9:27, 5:15] = 1
+    raw = tmp_path / 'raw.nii.gz'
+    nb.Nifti1Image(np.stack([box, box], axis=-1), affine).to_filename(raw)
+
+    # A smooth fieldmap (hz is its typical magnitude): shifts of a few voxels, no folding
+    rng = np.random.default_rng(0)
+    coeff_affine = np.diag([40.0, 40.0, 40.0, 1.0])
+    coeff_affine[:3, 3] = [-80.0, -80.0, -80.0]
+    coeffs = tmp_path / 'coeff.nii.gz'
+    nb.Nifti1Image((hz * rng.standard_normal((5, 5, 5))).astype('f4'), coeff_affine).to_filename(
+        coeffs
+    )
+    run2fmap = tmp_path / 'run2fmap.txt'
+    import nitransforms as nt
+
+    nt.linear.Affine(np.eye(4)).to_filename(run2fmap, fmt='itk')
+    metadata = {'PhaseEncodingDirection': pe_dir, 'TotalReadoutTime': 0.05}
+    corrected = NiPostResample(
+        bold_file=str(raw),
+        metadata=metadata,
+        target_ref=str(raw),
+        run2fmap_xfm=str(run2fmap),
+        fmap_coeffs=[str(coeffs)],
+        order=1,
+    ).run(cwd=tmp_path)
+    mask = nb.load(corrected.outputs.out_file).get_fdata()[..., 0] > 0.5
+    mask_file = tmp_path / 'boldref_mask.nii.gz'
+    nb.Nifti1Image(mask.astype(np.uint8), affine).to_filename(mask_file)
+    return {
+        'raw': str(raw),
+        'box': box > 0,
+        'mask': mask,
+        'mask_file': str(mask_file),
+        'metadata': metadata,
+        'coeffs': str(coeffs),
+        'run2fmap': str(run2fmap),
+    }
+
+
+@pytest.mark.parametrize('pe_dir', ['j', 'j-', 'i'])
+def test_mask_to_raw(tmp_path, pe_dir):
+    """fMRIPrep's corrected mask is brought back onto the raw, distorted grid."""
+    data = _distorted_box(tmp_path, pe_dir, hz=60)
+    # The distortion moved the box
+    assert (data['mask'] != data['box']).sum() > 0.05 * data['box'].sum()
+
+    result = MaskToRaw(
+        mask_file=data['mask_file'],
+        bold_file=data['raw'],
+        metadata=data['metadata'],
+        run2fmap_xfm=data['run2fmap'],
+        fmap_coeffs=[data['coeffs']],
+        erode=0,
+    ).run(cwd=tmp_path)
+    raw_mask = nb.load(result.outputs.out_file).get_fdata() > 0
+    mismatch = (raw_mask != data['box']).sum()
+    # Only voxels at the box's edges, where the interpolation rounds, may differ
+    assert mismatch < 0.02 * data['box'].sum()
+    assert mismatch < 0.2 * (data['mask'] != data['box']).sum()
+
+
+def test_mask_to_raw_without_fieldmap(tmp_path):
+    """Without a fieldmap, the mask is resampled to the raw grid, then eroded."""
+    raw_affine = np.diag([3.0, 3.0, 3.0, 1.0])
+    raw = tmp_path / 'raw.nii.gz'
+    nb.Nifti1Image(np.zeros((20, 20, 20, 2), np.float32), raw_affine).to_filename(raw)
+    # The BOLD reference has a finer grid, shifted by half a raw voxel
+    ref_affine = np.diag([1.5, 1.5, 1.5, 1.0])
+    ref_affine[:3, 3] = 1.5
+    mask = np.zeros((40, 40, 40), np.uint8)
+    mask[10:30, 12:32, 8:28] = 1
+    nb.Nifti1Image(mask, ref_affine).to_filename(tmp_path / 'mask.nii.gz')
+
+    for erode, expected in ((0, (10, 10, 10)), (1, (8, 8, 8))):
+        result = MaskToRaw(
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            bold_file=str(raw),
+            metadata={},
+            erode=erode,
+        ).run(cwd=tmp_path)
+        raw_mask = nb.load(result.outputs.out_file).get_fdata() > 0
+        extent = tuple(int(n) for n in np.ptp(np.argwhere(raw_mask), axis=0) + 1)
+        assert extent == expected
