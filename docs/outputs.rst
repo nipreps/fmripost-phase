@@ -113,6 +113,36 @@ LayNII phase outputs are stored in the ``func/`` subfolder::
       <source_entities>_part-phase_desc-laplacian_bold.nii.gz
       <source_entities>_part-phase_desc-laplacian_bold.json
 
+**Temporal phase change**.
+With ``--delta-phase``, the temporal phase change (δφ) of each volume is computed
+by complex division, relative to the middle steady-state volume,
+and stored in the ``func/`` subfolder::
+
+  sub-<label>/
+    func/
+      <source_entities>[_space-<label>]_part-phase_desc-deltaPhase_bold.nii.gz
+      <source_entities>[_space-<label>]_part-phase_desc-deltaPhase_bold.json
+
+Following [Chen2016]_ and [Chen2018]_, δφ is the angle of the ratio of each volume
+to the reference volume, as unit-magnitude complex numbers,
+``Arg(exp(iφ_t) / exp(iφ_ref))``, in radians, wrapped to [-π, π].
+As in [Chen2019]_, the reference is the middle volume of the series
+(here, of its steady-state volumes).
+The static phase of each voxel cancels in the ratio, so δφ is a derivative of the data,
+not a model: it can be analyzed like any other BOLD series,
+for example with a standard GLM or for functional connectivity.
+It is not unwrapped in time, so it is only correct where the phase changes by less
+than π from the reference.
+The non-steady-state volumes are kept, as in the other outputs.
+
+The division uses the phase alone, but the phase it divides has been resampled
+(for head motion, distortion correction, and the output space) through the real and
+imaginary parts of the magnitude and phase data, as every phase output is,
+so that interpolation does not blend values across phase wraps.
+Interpolation therefore weights neighboring voxels by their magnitude.
+[Chen2019]_ realigned the phase with the magnitude's head-motion parameters before
+the division, without stating how the phase was interpolated.
+
 **Complex-ICA derivatives**.
 GIFT complex ICA (``--gift-dimensionality``) is not implemented yet,
 and the workflow stops with an error if it is requested.
@@ -167,3 +197,19 @@ Some of the estimated confounds are plotted with a "carpet" visualization of the
 An example of these plots follows:
 
 See implementation on :mod:`~fmripost_phase.workflows.bold.confounds.init_bold_confs_wf`.
+
+
+References
+----------
+
+.. [Chen2016] Chen Z, Calhoun V (2016). T2* phase imaging and processing for brain
+   functional magnetic susceptibility (χ) mapping. *Biomedical Physics & Engineering
+   Express* 2(2):025015. doi:`10.1088/2057-1976/2/2/025015
+   <https://doi.org/10.1088/2057-1976/2/2/025015>`_
+.. [Chen2018] Chen Z, Robinson J, Calhoun V (2018). Brain functional BOLD perturbation
+   modelling for forward fMRI and inverse mapping. *PLoS ONE* 13(1):e0191266.
+   doi:`10.1371/journal.pone.0191266 <https://doi.org/10.1371/journal.pone.0191266>`_
+.. [Chen2019] Chen Z, Fu Z, Calhoun V (2019). Phase fMRI reveals more sparseness and
+   balance of rest brain functional connectivity than magnitude fMRI.
+   *Frontiers in Neuroscience* 13:204.
+   doi:`10.3389/fnins.2019.00204 <https://doi.org/10.3389/fnins.2019.00204>`_

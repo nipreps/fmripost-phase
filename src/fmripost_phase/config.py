@@ -595,6 +595,9 @@ class workflow(_Config):
     """Calculate and output phase jump file."""
     laplacian = None
     """Calculate and output phase Laplacian file."""
+    delta_phase = None
+    """Calculate and output the temporal phase change (delta phi) relative to the middle
+    steady-state volume, by complex division."""
     respiration = None
     """Estimate the respiratory waveform from the phase data (multiband data only)."""
     thermal_denoise_method = None

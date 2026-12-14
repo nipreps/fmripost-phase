@@ -25,6 +25,7 @@ write_graph = false
 
 [workflow]
 cifti_output = false
+delta_phase = true
 err_on_warn = false
 force = []
 gift_dimensionality = 0

@@ -243,6 +243,16 @@ def _build_parser(**kwargs):
         help='Calculate and output phase Laplacian file.',
     )
     g_phase.add_argument(
+        '--delta-phase',
+        dest='delta_phase',
+        action='store_true',
+        default=False,
+        help=(
+            'Calculate and output the temporal phase change (delta phi) of each volume '
+            'relative to the middle steady-state volume, by complex division, in radians.'
+        ),
+    )
+    g_phase.add_argument(
         '--respiration',
         dest='respiration',
         action='store_true',

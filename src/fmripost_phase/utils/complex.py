@@ -62,6 +62,56 @@ def to_complex(mag, phase):
     return comp
 
 
+def delta_phase(phase, skip_vols=0):
+    """Compute the temporal phase change of each volume relative to the middle volume.
+
+    The phase change is extracted by complex division, as in Chen & Calhoun (2016)
+    (Eq. 10) and Chen, Robinson & Calhoun (2018) (Eq. 11):
+    ``delta_phase[t] = Arg(exp(i * phase[t]) / exp(i * phase[ref]))``,
+    in radians, wrapped to [-pi, pi]. The static phase of each voxel cancels, and nothing
+    is unwrapped, so phase changes larger than pi wrap. As in Chen, Fu & Calhoun (2019),
+    the reference is the middle volume, of the steady-state volumes.
+
+    Parameters
+    ----------
+    phase : :obj:`numpy.ndarray`
+        Phase series, in radians (wrapped or not), with time on the last axis.
+    skip_vols : :obj:`int`
+        Number of initial non-steady-state volumes, left out when choosing the middle
+        volume. Their phase changes are still computed.
+        If every volume is non-steady-state, the middle of all volumes is used.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The phase change of each volume, in radians, with the shape of ``phase``.
+
+    Examples
+    --------
+    >>> phase = np.array([[0.1, 0.2, 0.3, 3.0]])
+    >>> (np.round(delta_phase(phase), 3) + 0.0).tolist()
+    [[-0.2, -0.1, 0.0, 2.7]]
+    >>> (np.round(delta_phase(phase, skip_vols=2), 3) + 0.0).tolist()
+    [[-2.9, -2.8, -2.7, 0.0]]
+
+    References
+    ----------
+    * Chen, Z., & Calhoun, V. (2016). T2* phase imaging and processing for brain
+      functional magnetic susceptibility (chi) mapping. Biomedical Physics & Engineering
+      Express, 2(2), 025015. https://doi.org/10.1088/2057-1976/2/2/025015
+    * Chen, Z., Robinson, J., & Calhoun, V. (2018). Brain functional BOLD perturbation
+      modelling for forward fMRI and inverse mapping. PLoS ONE, 13(1), e0191266.
+      https://doi.org/10.1371/journal.pone.0191266
+    * Chen, Z., Fu, Z., & Calhoun, V. (2019). Phase fMRI reveals more sparseness and
+      balance of rest brain functional connectivity than magnitude fMRI. Frontiers in
+      Neuroscience, 13, 204. https://doi.org/10.3389/fnins.2019.00204
+    """
+    n_vols = phase.shape[-1]
+    first = skip_vols if skip_vols < n_vols else 0
+    reference = phase[..., first + (n_vols - first) // 2]
+    return np.angle(np.exp(1j * phase) * np.exp(-1j * reference)[..., np.newaxis])
+
+
 def to_mag(real, imag):
     """Convert real and imaginary data to magnitude data.
 

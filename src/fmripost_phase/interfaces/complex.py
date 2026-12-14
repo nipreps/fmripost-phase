@@ -115,6 +115,44 @@ class PolarToCartesian(SimpleInterface):
         return runtime
 
 
+class _DeltaPhaseInputSpec(BaseInterfaceInputSpec):
+    phase = File(exists=True, mandatory=True, desc='Phase series, in radians')
+    skip_vols = traits.Int(
+        0,
+        usedefault=True,
+        desc=(
+            'Number of initial non-steady-state volumes, left out when choosing '
+            'the middle (reference) volume'
+        ),
+    )
+
+
+class _DeltaPhaseOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='Phase change relative to the middle volume, in radians')
+
+
+class DeltaPhase(SimpleInterface):
+    """Compute the temporal phase change (delta phi) of a series, by complex division.
+
+    See :func:`~fmripost_phase.utils.complex.delta_phase`.
+    """
+
+    input_spec = _DeltaPhaseInputSpec
+    output_spec = _DeltaPhaseOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.complex import delta_phase
+
+        phase_img = nb.load(self.inputs.phase)
+        delta_data = delta_phase(
+            phase_img.get_fdata(dtype=np.float32),
+            skip_vols=self.inputs.skip_vols,
+        )
+        self._results['out_file'] = os.path.abspath('delta_phase.nii.gz')
+        _float_image(delta_data, phase_img).to_filename(self._results['out_file'])
+        return runtime
+
+
 class _Scale2RadiansInputSpec(BaseInterfaceInputSpec):
     in_file = File(exists=True, mandatory=True, desc='Phase image in arbitrary units')
     scale = traits.Enum(

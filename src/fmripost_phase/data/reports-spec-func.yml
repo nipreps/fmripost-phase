@@ -68,6 +68,10 @@ sections:
     subtitle: Phase-derived noise
     caption: Carpet plot of the phase-derived noise removed from the magnitude data.
       Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: deltaPhaseCarpetplot, suffix: bold}
+    subtitle: Temporal phase change
+    caption: Carpet plot of the temporal phase change (delta phi) of each volume relative
+      to the middle steady-state volume, by complex division. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
 - name: About
   nested: true
   reportlets:

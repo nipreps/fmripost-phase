@@ -49,6 +49,7 @@ def phase_config(monkeypatch):
             'err_on_warn',
             'slice_time_ref',
             'regression_method',
+            'delta_phase',
             'respiration',
             'retroicor',
             'unwrap_phase',
@@ -185,6 +186,44 @@ def test_init_single_run_wf_resampling(phase_config):
     sources = run_wf.get_node('ds_phaseDenoised_func').inputs.meta_dict['Sources']
     assert any('part-mag_bold' in source for source in sources)
     assert not any('coreg_xfm' in source for source in sources)
+
+
+def test_init_single_run_wf_delta_phase(phase_config):
+    """The phase change is computed in each space from complex data resampled there."""
+    phase_config.workflow.delta_phase = True
+    phase_config.workflow.dummy_scans = 2
+    run_wf = init_single_run_wf(_bold_file())
+
+    # In the BOLD reference space, from the resampled real and imaginary parts
+    delta_boldref = run_wf.get_node('delta_phase_boldref')
+    assert delta_boldref.inputs.skip_vols == 2
+    assert run_wf.get_node('deltaPhase_carpet_wf') is not None
+    assert run_wf.get_node('ds_deltaPhase_func') is not None
+
+    # In other spaces, the real and imaginary parts are resampled from the raw grid, and
+    # the wrapped phase change is never interpolated
+    for slug in ('T1w', 'MNI152NLin6Asym_res_2'):
+        for part in ('real', 'imaginary'):
+            resample = _resample(run_wf, f'{part}_{slug}_wf')
+            assert resample.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt'), slug
+
+        assert run_wf.get_node(f'delta_phase_{slug}') is not None, slug
+        assert run_wf.get_node(f'deltaPhase_{slug}_wf') is None, slug
+        ds_delta = run_wf.get_node(f'ds_deltaPhase_{slug}')
+        assert ds_delta.inputs.desc == 'deltaPhase'
+        assert ds_delta.inputs.part == 'phase'
+        assert ds_delta.inputs.meta_dict['Units'] == 'rad'
+        assert 'middle steady-state volume' in ds_delta.inputs.meta_dict['Description']
+        sources = ds_delta.inputs.meta_dict['Sources']
+        assert any('part-mag_bold' in source for source in sources)
+        assert any('part-phase_bold' in source for source in sources)
+
+    assert 'complex division' in run_wf.__desc__
+
+    phase_config.workflow.delta_phase = False
+    run_wf = init_single_run_wf(_bold_file())
+    assert run_wf.get_node('delta_phase_boldref') is None
+    assert not [name for name in run_wf.list_node_names() if 'deltaPhase' in name]
 
 
 def test_init_single_run_wf_output_spaces(phase_config):

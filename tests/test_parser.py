@@ -67,6 +67,14 @@ def test_respiration_is_opt_in(tmp_path):
     assert _parse(tmp_path, '--respiration').respiration is True
 
 
+def test_delta_phase(tmp_path):
+    """--delta-phase is opt-in, and its reference volume cannot be chosen."""
+    assert _parse(tmp_path).delta_phase is False
+    assert _parse(tmp_path, '--delta-phase').delta_phase is True
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--delta-phase-reference', 'mean')
+
+
 def test_unwrap(tmp_path):
     """--unwrap is accepted; building the workflow refuses it (not implemented yet)."""
     assert _parse(tmp_path).unwrap_phase is False
