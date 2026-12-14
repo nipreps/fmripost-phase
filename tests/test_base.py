@@ -128,6 +128,10 @@ def test_init_fmripost_phase_wf(phase_config):
     workflow = init_fmripost_phase_wf()
 
     assert workflow.get_node('sub_01_wf') is not None
+    text = workflow.get_node('sub_01_wf').visit_desc()
+    assert 'Functional data postprocessing' not in text
+    assert '### Phase data preparation' in text
+    assert 'fmripost-phase.readthedocs.io' in text
     assert workflow.get_node('sub_01_wf.ds_report_summary') is not None
 
     # mock_config requests the func, T1w and MNI152NLin6Asym:res-2 spaces
@@ -261,6 +265,18 @@ def test_init_single_run_wf_qsm(phase_config):
     qsm_series = run_wf.get_node('qsm_series')
     assert qsm_series.inputs.magnitude == [_bold_file()]
     assert qsm_series.inputs.field_strength == 3.0
+
+    # Outputs of one echo keep the echo entity, so the echoes of a multi-echo run do not
+    # overwrite each other's; the susceptibility figures belong to the whole run
+    def dismissed(name):
+        return list(run_wf.get_node(name).inputs.dismiss_entities)
+
+    assert 'echo' not in dismissed('ds_confounds')
+    assert 'echo' not in dismissed('bold_confounds_wf.ds_report_bold_rois')
+    assert 'echo' not in dismissed('bold_confounds_wf.ds_report_highcor')
+    assert 'echo' not in dismissed('jolt_carpet_wf.ds_report_bold_conf')
+    assert 'echo' in dismissed('fQSM_carpet_wf.ds_report_bold_conf')
+    assert 'echo' in dismissed('ds_report_epi_qsm')
     assert qsm_series.inputs.two_pass is True
     assert qsm_series.inputs.threads_per_volume == 1
     # fMRIPrep's brain mask, brought onto the raw grid; no fieldmap was applied
@@ -307,6 +323,29 @@ def test_init_single_run_wf_qsm(phase_config):
         assert qsm_mean.inputs.fd_thresh == 0.5
         assert qsm_mean.inputs.confounds_file.endswith('_desc-confounds_timeseries.tsv')
 
+    # One EPI-QSM reportlet, of the map in the BOLD reference space
+    epi_qsm_plot = run_wf.get_node('epi_qsm_plot')
+    assert {node.name for node in run_wf._graph.predecessors(epi_qsm_plot)} == {
+        'qsm_mean_func',
+        'resample_aseg',
+    }
+    edge = run_wf._graph.get_edge_data(run_wf.get_node('qsm_mean_func'), epi_qsm_plot)
+    assert set(edge['connect']) == {('out_file', 'in_file'), ('out_meta', 'metadata')}
+    assert epi_qsm_plot.inputs.fd_thresh == 0.5
+    assert epi_qsm_plot.inputs.confounds_file.endswith('_desc-confounds_timeseries.tsv')
+    ds_report = run_wf.get_node('ds_report_epi_qsm')
+    assert ds_report.inputs.desc == 'EPIQSM'
+    assert ds_report.inputs.datatype == 'figures'
+    # fMRIPrep's FreeSurfer segmentation, brought back to the BOLD reference space with
+    # the inverse of fMRIPrep's coregistration
+    resample_aseg = run_wf.get_node('resample_aseg')
+    assert resample_aseg.inputs.input_image.endswith('_desc-aseg_dseg.nii.gz')
+    assert resample_aseg.inputs.transforms[0].endswith('_desc-coreg_xfm.txt')
+    assert resample_aseg.inputs.invert_transform_flags == [True]
+    assert resample_aseg.inputs.interpolation == 'MultiLabel'
+    edge = run_wf._graph.get_edge_data(resample_aseg, epi_qsm_plot)
+    assert ('output_image', 'segmentation') in edge['connect']
+
     # Resampled from the native space in one step, as an intensity would not be
     assert _resample(run_wf, 'fQSM_T1w_wf').inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
     assert run_wf.get_node('fQSM_carpet_wf') is not None
@@ -326,6 +365,12 @@ def test_init_single_run_wf_epi_qsm_only(phase_config):
     assert qsm_series.inputs.slice_encoding_direction == 'j-'
     assert run_wf.get_node('ds_EPIQSM_T1w') is not None
     assert not [name for name in run_wf.list_node_names() if name.startswith('ds_fQSM')]
+    # Only one EPI-QSM reportlet, from the BOLD reference space
+    epi_qsm_plot = run_wf.get_node('epi_qsm_plot')
+    assert {node.name for node in run_wf._graph.predecessors(epi_qsm_plot)} == {
+        'qsm_mean_func',
+        'resample_aseg',
+    }
     assert run_wf.get_node('fQSM_carpet_wf') is None
     assert 'karsa2020' not in run_wf.__desc__
 
@@ -380,10 +425,22 @@ def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
         for echo in (1, 2, 3)
     ]
     assert '3 echoes' in run_wf.__desc__
+    # The run is described once, in sections, by the workflow of its first echo
+    text = run_wf.visit_desc()
+    assert 'Each of the 3 echoes of the run was processed separately' in text
+    headings = [line for line in text.splitlines() if line.startswith('#')]
+    assert headings == [
+        '### Phase data preparation',
+        '### Phase-derived maps',
+        '### Quantitative susceptibility mapping',
+        '### Confounds',
+        '### Output spaces',
+    ]
 
     run_wf = init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz'))
     assert run_wf.get_node('qsm_series') is None
     assert not [name for name in run_wf.list_node_names() if 'QSM' in name]
+    assert not run_wf.visit_desc().strip()
 
     # With only echoes 2 and 3 selected (by a filter), echo 2 reconstructs QSM, from
     # every echo of the run
@@ -609,3 +666,33 @@ def test_init_single_run_wf_no_carpet_transform(phase_config):
     phase_config.workflow.err_on_warn = True
     with pytest.raises(RuntimeError, match='No carpet plots'):
         init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_epi_qsm_without_aseg(phase_config):
+    """Without FreeSurfer's segmentation from fMRIPrep, the reportlet has no outlines."""
+    phase_config.workflow.epi_qsm = True
+    _set_metadata(MagneticFieldStrength=3)
+    deriv_dir = phase_config.execution.derivatives['fmriprep']
+    (deriv_dir / 'sub-01' / 'anat' / 'sub-01_desc-aseg_dseg.nii.gz').unlink()
+    _reset_layout()
+    run_wf = init_single_run_wf(_bold_file())
+
+    assert run_wf.get_node('epi_qsm_plot') is not None
+    assert run_wf.get_node('resample_aseg') is None
+
+
+def test_aseg_transforms():
+    """fMRIPrep's transforms for its segmentation, in each kind of output space."""
+    from types import SimpleNamespace
+
+    from fmripost_phase.workflows.base import _aseg_transforms
+
+    run_inputs = SimpleNamespace(anat={'aseg': 'aseg.nii.gz'}, coreg_chain=('a.txt', 'b.txt'))
+    func = SimpleNamespace(kind='func', anat2std=None)
+    anat = SimpleNamespace(kind='anat', anat2std=None)
+    template = SimpleNamespace(kind='template', anat2std='to-MNI.h5')
+    assert _aseg_transforms(func, run_inputs) == (['a.txt', 'b.txt'], [True, True])
+    assert _aseg_transforms(anat, run_inputs) == (['identity'], [False])
+    assert _aseg_transforms(template, run_inputs) == (['to-MNI.h5'], [False])
+    assert _aseg_transforms(func, SimpleNamespace(anat={}, coreg_chain=('a.txt',))) is None
+    assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None

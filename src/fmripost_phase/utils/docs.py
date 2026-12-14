@@ -94,6 +94,7 @@ def _write_skeleton(raw_root, deriv_root):
 
     mask.to_filename(deriv_anat / 'sub-01_desc-preproc_T1w.nii.gz')
     mask.to_filename(deriv_anat / 'sub-01_desc-brain_mask.nii.gz')
+    mask.to_filename(deriv_anat / 'sub-01_desc-aseg_dseg.nii.gz')
     for xfm in (
         'sub-01_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5',
         'sub-01_from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5',

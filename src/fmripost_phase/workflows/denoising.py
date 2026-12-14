@@ -37,7 +37,6 @@ def init_svht_wf(
     phase
         Denoised phase series, in radians (-pi to pi)
     """
-    from fmriprep.utils.bids import dismiss_echo
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -95,7 +94,6 @@ def init_svht_wf(
         DerivativesDataSink(
             desc='thermalnoise',
             datatype='figures',
-            dismiss_entities=dismiss_echo(),
         ),
         name='ds_report_noise',
         run_without_submitting=True,

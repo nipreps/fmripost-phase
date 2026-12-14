@@ -20,7 +20,7 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Reportlets for the HighCor confounds."""
+"""Reportlets for the HighCor confounds and EPI-QSM."""
 
 import os
 
@@ -91,6 +91,8 @@ class HighCorROIPlot(SimpleInterface):
                 figure=fig,
                 annotate=i == 0,
                 draw_cross=False,
+                # The intensities of the reference image mean nothing here
+                colorbar=False,
                 dim=1,
             )
             # The mask contour goes below the voxels, which mostly lie on the mask edge
@@ -164,7 +166,8 @@ class HighCorVariancePlot(SimpleInterface):
         n_comps = np.arange(1, len(cumulative) + 1)
         retained = int(meta['retained'].astype(bool).sum()) if 'retained' in meta else None
 
-        fig, ax = plt.subplots(figsize=(9, 4.5), layout='constrained')
+        # As wide as the other reportlets, which the report scales to the same width
+        fig, ax = plt.subplots(figsize=(15, 4.5), layout='constrained')
         ax.plot(n_comps, cumulative * 100, color='C4', lw=2)
         colors = ('C0', 'C1', 'C2')
         for level, color in zip(self.inputs.variance_thresholds, colors, strict=False):
@@ -201,4 +204,228 @@ class HighCorVariancePlot(SimpleInterface):
         fig.savefig(out_file, format='svg')
         plt.close(fig)
         self._results['out_file'] = out_file
+        return runtime
+
+
+class _EPIQSMPlotInputSpec(BaseInterfaceInputSpec):
+    in_file = File(exists=True, mandatory=True, desc='EPI-QSM map (ppm)')
+    metadata = traits.Dict(
+        mandatory=True,
+        desc=(
+            'Metadata of the average (QSMTemporalMean.out_meta), with '
+            'VolumeOutlierScores, ExcludedVolumes and TrimFraction'
+        ),
+    )
+    confounds_file = File(exists=True, desc="fMRIPrep's confounds, for the FD trace")
+    fd_thresh = traits.Float(desc='The FD threshold (mm) of the excluded volumes')
+    segmentation = File(
+        exists=True,
+        desc="fMRIPrep's FreeSurfer segmentation (desc-aseg_dseg), on the grid of in_file",
+    )
+    vmax = traits.Float(0.1, usedefault=True, desc='Display range: +/- vmax ppm')
+    n_cuts = traits.Int(8, usedefault=True, desc='Number of slices per view')
+
+
+class _EPIQSMPlotOutputSpec(TraitedSpec):
+    out_report = File(exists=True, desc='SVG figure')
+
+
+#: FreeSurfer (aseg) labels of the regions outlined on the EPI-QSM map: deep gray matter,
+#: whose iron makes it paramagnetic (most of all the globus pallidus), and the lateral
+#: ventricles, whose CSF is close to zero and often serves as the reference
+QSM_REGIONS = (
+    ('globus pallidus', (13, 52), '#ff4040'),
+    ('putamen', (12, 51), '#ffa040'),
+    ('caudate', (11, 50), '#ffe040'),
+    ('thalamus', (10, 49), '#e070ff'),
+    ('lateral ventricles', (4, 43), '#40d0ff'),
+)
+
+
+class EPIQSMPlot(SimpleInterface):
+    """Show the EPI-QSM map and the volumes that went into it.
+
+    Above, axial and sagittal slices of the map, with a fixed, symmetric gray scale.
+    With fMRIPrep's FreeSurfer segmentation, the deep gray matter and the lateral
+    ventricles are outlined (see :data:`QSM_REGIONS`), the slices are centered on them,
+    and the legend gives the median susceptibility in each.
+    Below, the robust z-score of each volume's difference from the voxelwise median
+    (the outlier score in the sidecar), with the framewise displacement when the
+    confounds are given, the non-steady-state volumes shaded, and the volumes left out
+    for head motion marked.
+    """
+
+    input_spec = _EPIQSMPlotInputSpec
+    output_spec = _EPIQSMPlotOutputSpec
+
+    def _run_interface(self, runtime):
+        import matplotlib as mpl
+
+        mpl.use('Agg')
+        import matplotlib.pyplot as plt
+        import nibabel as nb
+        from nipype.interfaces.base import isdefined
+
+        img = nb.as_closest_canonical(nb.load(self.inputs.in_file))
+        chi = img.get_fdata(dtype=np.float32)
+        defined = np.isfinite(chi) & (chi != 0)
+        shown = np.ma.masked_where(~defined, chi)
+        vmax = self.inputs.vmax
+
+        meta = self.inputs.metadata
+        scores = np.array(
+            [np.nan if score is None else score for score in meta.get('VolumeOutlierScores', [])],
+            dtype=float,
+        )
+        n_vols = len(scores)
+        excluded = [int(i) for i in meta.get('ExcludedVolumes') or []]
+        dummies = np.flatnonzero(np.isnan(scores))
+        n_used = n_vols - len(dummies) - len(set(excluded) - set(dummies.tolist()))
+
+        fd = None
+        if isdefined(self.inputs.confounds_file):
+            import pandas as pd
+
+            confounds = pd.read_csv(self.inputs.confounds_file, sep='\t')
+            if 'framewise_displacement' in confounds:
+                fd = confounds['framewise_displacement'].to_numpy(float)
+
+        fig = plt.figure(figsize=(15, 9))
+        fig.patch.set_facecolor('k')
+        n_cuts = self.inputs.n_cuts
+        regions = []
+        if isdefined(self.inputs.segmentation):
+            labels = np.asanyarray(
+                nb.as_closest_canonical(nb.load(self.inputs.segmentation)).dataobj
+            ).astype(int)
+            for name, codes, color in QSM_REGIONS:
+                region = np.isin(labels, codes)
+                if region.any():
+                    inside = region & defined
+                    median = float(np.median(chi[inside])) if inside.any() else np.nan
+                    regions.append((name, region, color, median))
+
+        # The slices cover the outlined regions if any, the whole map otherwise
+        extent = np.argwhere(np.any([r[1] for r in regions], axis=0) if regions else defined)
+        if extent.size:
+            low, high = extent.min(axis=0), extent.max(axis=0)
+        else:
+            low, high = np.zeros(3, int), np.array(chi.shape) - 1
+
+        def take_mask(volume, axis, k):
+            return (volume[:, :, k] if axis == 2 else volume[k, :, :]).T
+
+        views = (
+            # Axial slices, then sagittal slices
+            (2, lambda k: shown[:, :, k].T),
+            (0, lambda k: shown[k, :, :].T),
+        )
+        cmap = mpl.colormaps['gray'].copy()
+        cmap.set_bad('k')
+        for row, (axis, take) in enumerate(views):
+            cuts = np.linspace(low[axis], high[axis], n_cuts + 2)[1:-1].round().astype(int)
+            for col, k in enumerate(cuts):
+                ax = fig.add_axes([col / n_cuts, 0.66 - 0.3 * row, 1 / n_cuts, 0.28])
+                image = ax.imshow(
+                    take(k),
+                    origin='lower',
+                    cmap=cmap,
+                    vmin=-vmax,
+                    vmax=vmax,
+                    interpolation='nearest',
+                )
+                for _, region, color, _ in regions:
+                    outline = take_mask(region, axis, k)
+                    if outline.any():
+                        ax.contour(outline, levels=[0.5], colors=color, linewidths=0.8)
+
+                ax.set_axis_off()
+                ax.set_facecolor('k')
+
+        if regions:
+            from matplotlib.lines import Line2D
+
+            handles = [
+                Line2D(
+                    [],
+                    [],
+                    color=color,
+                    lw=2,
+                    label=f'{name}: median {round(median, 3) + 0.0:+.3f} ppm',
+                )
+                for name, _, color, median in regions
+            ]
+            fig.legend(
+                handles=handles,
+                loc='upper center',
+                bbox_to_anchor=(0.5, 0.955),
+                ncol=len(handles),
+                fontsize=9,
+                frameon=False,
+                labelcolor='w',
+            )
+
+        cax = fig.add_axes([0.35, 0.335, 0.3, 0.012])
+        cbar = fig.colorbar(image, cax=cax, orientation='horizontal')
+        cbar.set_label('magnetic susceptibility (ppm)', color='w')
+        cbar.ax.tick_params(colors='w')
+
+        ax = fig.add_axes([0.06, 0.06, 0.88, 0.22])
+        volumes = np.arange(n_vols)
+        for i in dummies:
+            ax.axvspan(i - 0.5, i + 0.5, color='0.35', lw=0)
+
+        ax.plot(volumes, scores, color='w', lw=1)
+        ax.plot(
+            excluded,
+            scores[excluded] if excluded else [],
+            'x',
+            color='#ff4040',
+            ms=7,
+            label='left out for head motion',
+        )
+        ax.set(xlim=(-0.5, n_vols - 0.5), xlabel='volume', ylabel='outlier score (robust z)')
+        if fd is not None:
+            ax_fd = ax.twinx()
+            ax_fd.plot(np.arange(len(fd)), fd, color='#40a0ff', lw=1, alpha=0.8)
+            if isdefined(self.inputs.fd_thresh):
+                ax_fd.axhline(self.inputs.fd_thresh, color='#40a0ff', ls='--', lw=1)
+
+            ax_fd.set_ylabel('framewise displacement (mm)', color='#40a0ff')
+            ax_fd.tick_params(colors='#40a0ff')
+            ax_fd.set_facecolor('none')
+
+        ax.set_facecolor('k')
+        ax.tick_params(colors='w')
+        ax.xaxis.label.set_color('w')
+        ax.yaxis.label.set_color('w')
+        for spine in ax.spines.values():
+            spine.set_color('0.6')
+
+        if excluded:
+            ax.legend(loc='upper right', fontsize=9, facecolor='k', labelcolor='w')
+
+        trim = meta.get('TrimFraction')
+        how = f'{trim:.0%} trimmed mean' if trim else 'mean'
+        reasons = [f'{len(dummies)} non-steady-state']
+        if isdefined(self.inputs.fd_thresh):
+            reasons.append(f'{len(excluded)} with FD > {self.inputs.fd_thresh:g} mm')
+
+        outlines = (
+            "outlines: fMRIPrep's FreeSurfer segmentation"
+            if regions
+            else 'no outlines: no FreeSurfer segmentation from fMRIPrep'
+        )
+        fig.suptitle(
+            (
+                f'EPI-QSM: {how} of {n_used} of {n_vols} volumes '
+                f'(left out: {", ".join(reasons)}); {outlines}'
+            ),
+            color='w',
+            fontsize=12,
+        )
+        out_report = os.path.join(runtime.cwd, 'epi_qsm.svg')
+        fig.savefig(out_report, format='svg', facecolor='k')
+        plt.close(fig)
+        self._results['out_report'] = out_report
         return runtime

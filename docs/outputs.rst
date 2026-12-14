@@ -222,6 +222,8 @@ an accompanying *confounds* file will be generated.
 *fMRIPost-Phase* outputs a set of confounds that can be used to denoise the data.
 These are stored in a TSV file (``desc-confounds_timeseries.tsv``) and a JSON file
 (``desc-confounds_timeseries.json``) that contains metadata about the confounds.
+Each echo of a multi-echo run is postprocessed on its own, so each echo has its own
+confounds file, with the run's ``echo`` entity.
 
 Confounds_ are saved as a :abbr:`TSV (tab-separated value)` file::
 

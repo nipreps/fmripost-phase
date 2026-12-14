@@ -72,6 +72,23 @@ sections:
     subtitle: Temporal phase change
     caption: Carpet plot of the temporal phase change (delta phi) of each volume relative
       to the middle steady-state volume, by complex division. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+  - bids: {datatype: figures, desc: fQSMCarpetplot, suffix: bold}
+    subtitle: Functional QSM (fQSM)
+    caption: Carpet plot of the magnetic susceptibility of each volume (fQSM), reconstructed
+      from the phase of every echo with QSMxT (2D and 3D V-SHARP, PDF and FANSI). Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
+      Slow drifts and changes shared by all voxels in a volume often come from field drift or
+      head motion rather than from the brain. This figure is only produced with --fqsm.
+  - bids: {datatype: figures, desc: EPIQSM, suffix: bold}
+    subtitle: EPI-QSM
+    caption: Above, axial and sagittal slices of the EPI-QSM map, the trimmed mean of the
+      susceptibility over the steady-state volumes, from -0.1 (black) to 0.1 ppm (white), not
+      referenced to any region. Below, the outlier score of each volume (white), the robust
+      z-score of the root mean square difference of the volume from the voxelwise median,
+      with the framewise displacement (blue) and the --fd-thresh threshold (dashed). The
+      non-steady-state volumes are shaded and left out, as are the volumes marked with a red
+      cross, for head motion. Runs of high scores, as at the start of a run, suggest slow
+      drifts that the trimmed mean only partly removes. This figure is only produced with
+      --epi-qsm.
 - name: About
   nested: true
   reportlets:

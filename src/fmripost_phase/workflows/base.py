@@ -162,7 +162,7 @@ Many internal operations of *fMRIPost-Phase* use
 *Nilearn* {NILEARN_VERSION} [@nilearn, RRID:SCR_001362].
 For more details of the pipeline, see [the section corresponding
 to workflows in *fMRIPost-Phase*'s documentation]\
-(https://fmripost_phase.readthedocs.io/en/latest/workflows.html).
+(https://fmripost-phase.readthedocs.io/en/latest/workflows.html).
 
 
 ### Copyright Waiver
@@ -242,16 +242,6 @@ It is released under the
     )
     workflow.connect([(about, ds_report_about, [('out_report', 'in_file')])])
 
-    # Append the functional section to the existing anatomical excerpt
-    # That way we do not need to stream down the number of bold datasets
-    func_pre_desc = f"""
-Functional data postprocessing
-
-: For each of the {len(bold_files)} BOLD runs found per subject
-(across all tasks and sessions), the following postprocessing was performed.
-"""
-    workflow.__desc__ += func_pre_desc
-
     for bold_file in bold_files:
         single_run_wf = init_single_run_wf(bold_file, selected=bold_files)
         workflow.add_nodes([single_run_wf])
@@ -325,6 +315,7 @@ def init_single_run_wf(bold_file, selected=None):
     from fmriprep.utils.bids import dismiss_echo
     from fmriprep.utils.misc import estimate_bold_mem_usage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from niworkflows.interfaces.header import ValidateImage
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
@@ -337,6 +328,7 @@ def init_single_run_wf(bold_file, selected=None):
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost_phase.interfaces.plotting import EPIQSMPlot
     from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
     from fmripost_phase.utils.bids import (
@@ -821,7 +813,6 @@ def init_single_run_wf(bold_file, selected=None):
             desc='confounds',
             suffix='timeseries',
             extension='.tsv',
-            dismiss_entities=dismiss_echo(),
         ),
         name='ds_confounds',
         run_without_submitting=True,
@@ -1035,6 +1026,8 @@ def init_single_run_wf(bold_file, selected=None):
                 mem_gb=mem_gb['resampled'],
                 metadata=bold_metadata,
                 name=f'{derivative}_carpet_wf',
+                # fQSM combines every echo of the run; the other derivatives are per echo
+                per_run=derivative == 'fQSM',
             )
             deriv_carpetplot_wf.inputs.inputnode.desc = f'{derivative}Carpetplot'
             deriv_carpetplot_wf.inputs.inputnode.dummy_scans = skip_vols
@@ -1060,6 +1053,13 @@ def init_single_run_wf(bold_file, selected=None):
             'found, so no volume is left out of EPI-QSM for head motion.'
         )
         fd_thresh = None
+
+    # The EPI-QSM reportlet shows the map in one space: the BOLD reference space if it
+    # is written, the first output space otherwise
+    report_plan = next(
+        (space_plan for space_plan in plan.outputs if space_plan.kind == 'func'),
+        plan.outputs[0] if plan.outputs else None,
+    )
 
     # Write out the derivatives in every output space
     for space_plan in plan.outputs:
@@ -1143,6 +1143,51 @@ def init_single_run_wf(bold_file, selected=None):
                     (qsm_mean, ds_epi_qsm, [('out_file', 'in_file'), ('out_meta', 'meta_dict')]),
                 ])  # fmt:skip
 
+                if space_plan is report_plan:
+                    epi_qsm_plot = pe.Node(EPIQSMPlot(), name='epi_qsm_plot')
+                    # Outlines of FreeSurfer's deep gray matter and ventricles, from
+                    # fMRIPrep, brought onto the map with fMRIPrep's transforms
+                    aseg_xfms = _aseg_transforms(space_plan, run_inputs)
+                    if aseg_xfms is not None:
+                        resample_aseg = pe.Node(
+                            ApplyTransforms(
+                                dimension=3,
+                                input_image=run_inputs.anat['aseg'],
+                                transforms=aseg_xfms[0],
+                                invert_transform_flags=aseg_xfms[1],
+                                interpolation='MultiLabel',
+                                args='-u int',
+                            ),
+                            name='resample_aseg',
+                        )
+                        workflow.connect([
+                            (qsm_mean, resample_aseg, [('out_file', 'reference_image')]),
+                            (resample_aseg, epi_qsm_plot, [('output_image', 'segmentation')]),
+                        ])  # fmt:skip
+
+                    if fd_thresh is not None:
+                        epi_qsm_plot.inputs.fd_thresh = fd_thresh
+
+                    if run_inputs.confounds:
+                        epi_qsm_plot.inputs.confounds_file = run_inputs.confounds
+
+                    ds_report_epi_qsm = pe.Node(
+                        DerivativesDataSink(
+                            desc='EPIQSM',
+                            datatype='figures',
+                            dismiss_entities=dismiss_echo(),
+                        ),
+                        name='ds_report_epi_qsm',
+                        run_without_submitting=True,
+                    )
+                    workflow.connect([
+                        (qsm_mean, epi_qsm_plot, [
+                            ('out_file', 'in_file'),
+                            ('out_meta', 'metadata'),
+                        ]),
+                        (epi_qsm_plot, ds_report_epi_qsm, [('out_report', 'in_file')]),
+                    ])  # fmt:skip
+
             if derivative not in written:
                 continue
 
@@ -1178,34 +1223,63 @@ def init_single_run_wf(bold_file, selected=None):
                 )
                 workflow.connect([(delta_node, ds_wrap, [('wrap_fraction', 'in_file')])])
 
-    workflow.__desc__ = _run_description(
-        denoise_method=config.workflow.thermal_denoise_method,
-        slice_timing=stc.tzero if stc.apply else None,
-        stc_source=stc.source,
-        fieldmap=run_inputs.fmap_id,
-        jacobian=generation.jacobian,
-        multiecho=multiecho,
-        # The phase is always unwrapped, as the confounds are computed from it;
-        # --unwrap would only control whether the unwrapped phase is written out.
-        unwrap=True,
-        laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
-        delta_phase=bool(config.workflow.delta_phase),
-        qsm=(
-            {
-                'n_echoes': len(qsm['magnitude']),
-                'two_pass': not config.workflow.qsm_one_pass,
-                'fqsm': bool(config.workflow.fqsm),
-                'epi_qsm': bool(config.workflow.epi_qsm),
-                'fieldmap': bool(run_inputs.fmap_id),
-                'fd_thresh': fd_thresh,
-            }
-            if qsm
-            else None
-        ),
-        spaces=[_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
-    )
+    # The run is described once, in the workflow of its first echo: the other echoes are
+    # processed alike, and only the first reconstructs the susceptibility maps
+    echoes = _run_echoes_selected(bold_file, selected)
+    if echoes[0] == str(bold_file):
+        workflow.__desc__ = _run_description(
+            denoise_method=config.workflow.thermal_denoise_method,
+            slice_timing=stc.tzero if stc.apply else None,
+            stc_source=stc.source,
+            fieldmap=run_inputs.fmap_id,
+            jacobian=generation.jacobian,
+            multiecho=multiecho,
+            # The phase is always unwrapped, as the confounds are computed from it;
+            # --unwrap would only control whether the unwrapped phase is written out.
+            unwrap=True,
+            laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
+            delta_phase=bool(config.workflow.delta_phase),
+            n_echoes=len(echoes),
+            qsm=(
+                {
+                    'n_echoes': len(qsm['magnitude']),
+                    'two_pass': not config.workflow.qsm_one_pass,
+                    'fqsm': bool(config.workflow.fqsm),
+                    'epi_qsm': bool(config.workflow.epi_qsm),
+                    'fieldmap': bool(run_inputs.fmap_id),
+                    'fd_thresh': fd_thresh,
+                }
+                if qsm
+                else None
+            ),
+        )
+        # After the sections of the nested workflows (the confounds)
+        workflow.__postdesc__ = _outputs_description(
+            [_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
+            fieldmap=run_inputs.fmap_id,
+            delta_phase=bool(config.workflow.delta_phase),
+        )
+    else:
+        _clear_descriptions(workflow)
 
     return clean_datasinks(workflow, source_file=bold_file)
+
+
+def _run_echoes_selected(bold_file, selected=None):
+    """The echoes of the run of ``bold_file`` that are processed, first echo first.
+
+    ``selected`` is every raw BOLD file being processed; without it, every echo of the
+    run is. A run without echoes is its own only echo.
+    """
+    from fmripost_phase.utils.collect import first_echoes, run_echoes
+
+    echoes = [str(path) for path in run_echoes(bold_file)]
+    if selected is not None:
+        chosen = {str(path) for path in selected}
+        echoes = [path for path in echoes if path in chosen] or [str(bold_file)]
+
+    first = first_echoes(echoes)
+    return first + [path for path in echoes if path not in first]
 
 
 def _builds_qsm(bold_file, selected=None):
@@ -1216,17 +1290,10 @@ def _builds_qsm(bold_file, selected=None):
     echoes in ``selected`` (the files postprocessed, which filters may limit to some
     echoes), or of all its echoes without ``selected``.
     """
-    from fmripost_phase.utils.collect import first_echoes, run_echoes
-
     if not (config.workflow.fqsm or config.workflow.epi_qsm):
         return False
 
-    echoes = [str(path) for path in run_echoes(bold_file)]
-    if selected is not None:
-        chosen = {str(path) for path in selected}
-        echoes = [path for path in echoes if path in chosen] or [str(bold_file)]
-
-    return first_echoes(echoes) == [str(bold_file)]
+    return _run_echoes_selected(bold_file, selected)[0] == str(bold_file)
 
 
 def _qsm_inputs(bold_file, metadata):
@@ -1481,59 +1548,117 @@ def _oxford_join(items):
     return f'{", ".join(items[:-1])}, and {items[-1]}'
 
 
+def _aseg_transforms(space_plan, run_inputs):
+    """fMRIPrep's transforms that bring its FreeSurfer segmentation into an output space.
+
+    Returns the transforms and their inversion flags, or None without the segmentation,
+    or without the transforms the space needs.
+    """
+    if not run_inputs.anat.get('aseg'):
+        return None
+
+    if space_plan.kind == 'func':
+        # From the anatomical reference back to the BOLD reference
+        if not run_inputs.coreg_chain:
+            return None
+
+        chain = list(run_inputs.coreg_chain)
+        return chain, [True] * len(chain)
+
+    if space_plan.kind == 'anat':
+        return ['identity'], [False]
+
+    if space_plan.kind == 'template' and space_plan.anat2std:
+        return [space_plan.anat2std], [False]
+
+    return None
+
+
+def _clear_descriptions(workflow):
+    """Clear the boilerplate of a workflow and of every workflow nested in it."""
+    workflow.__desc__ = ''
+    workflow.__postdesc__ = ''
+    for node in workflow._graph.nodes():
+        if hasattr(node, '_graph'):
+            _clear_descriptions(node)
+
+
+def _section(title, paragraphs):
+    """A section of the boilerplate: a heading, then its paragraphs."""
+    return '\n'.join([f'### {title}', '', '\n\n'.join(paragraphs), '', ''])
+
+
 def _run_description(
     denoise_method,
     slice_timing,
     multiecho,
     unwrap,
     laynii,
-    spaces,
     fieldmap=None,
     jacobian=False,
     stc_source=None,
     delta_phase=False,
     qsm=None,
+    n_echoes=1,
 ):
-    """Methods boilerplate for the postprocessing of one run, one paragraph per step.
+    """Methods boilerplate for the postprocessing of one run, in sections.
 
     ``slice_timing`` is the reference time of the slice-timing correction of the
     magnitude, in seconds, or ``None`` if it was not corrected.
     ``delta_phase`` is whether the temporal phase change was computed.
     ``qsm`` describes the susceptibility maps, if any were reconstructed: a dictionary
     with ``n_echoes``, ``two_pass``, ``fqsm`` and ``epi_qsm``.
+    ``n_echoes`` is the number of echoes of the run that were postprocessed.
+    The output spaces are described by :func:`_outputs_description`.
 
-    >>> text = _run_description(None, None, False, True, ['jolt'], ['MNI152NLin6Asym'])
+    >>> text = _run_description(None, None, False, True, ['jolt'])
     >>> 'ROMEO' in text and 'LayNii' in text and 'svht_denoise' not in text
     True
-    >>> 'svht_denoise' in _run_description('svht', None, False, True, [], [])
+    >>> [line for line in text.splitlines() if line.startswith('#')]
+    ['### Phase data preparation', '### Phase-derived maps']
+    >>> 'svht_denoise' in _run_description('svht', None, False, True, [])
     True
-    >>> len(text.strip().split('\\n\\n'))
-    5
-    >>> 'fieldmap' in text or 'head-motion,\\ncoregistration' not in text
-    False
-    >>> sdc = _run_description(None, None, False, True, ['jolt'], ['T1w'], 'auto00000', True)
+    >>> sdc = _run_description(None, None, False, True, ['jolt'], 'auto00000', True)
     >>> 'fieldmap auto00000' in sdc and 'Jacobian' in sdc
     True
-    >>> '0.75s' in _run_description(None, 0.75, False, True, [], [], stc_source='sidecars')
+    >>> '0.75s' in _run_description(None, 0.75, False, True, [], stc_source='sidecars')
     True
-    >>> delta = _run_description(None, None, False, True, [], ['T1w'], delta_phase=True)
-    >>> 'complex division' in delta and 'chen2019phase' in delta and 'computed in each' in delta
+    >>> delta = _run_description(None, None, False, True, [], delta_phase=True)
+    >>> 'complex division' in delta and 'chen2019phase' in delta
     True
     >>> qsm = {'n_echoes': 3, 'two_pass': True, 'fqsm': True, 'epi_qsm': True}
-    >>> me = _run_description(None, None, False, True, [], ['T1w'], qsm=qsm)
+    >>> me = _run_description(None, None, False, True, [], qsm=qsm, n_echoes=3)
     >>> 'nonlinear fit' in me and '2D V-SHARP' in me and 'karsa2020' in me and 'EPI-QSM' in me
     True
+    >>> 'Each of the 3 echoes' in me and 'except for the magnetic susceptibility' in me
+    True
+    >>> [line for line in me.splitlines() if line.startswith('#')]
+    ['### Phase data preparation', '### Quantitative susceptibility mapping']
     >>> qsm = {'n_echoes': 1, 'two_pass': False, 'fqsm': True, 'epi_qsm': False}
-    >>> se = _run_description(None, None, False, True, [], ['T1w'], qsm=qsm)
+    >>> se = _run_description(None, None, False, True, [], qsm=qsm)
     >>> 'echo time' in se and 'karsa2020' not in se and 'EPI-QSM' not in se
     True
+    >>> 'echoes' in se
+    False
     """
-    paragraphs = []
+    sections = []
 
     # Preparation of the phase (and magnitude) data
-    prep = 'The raw phase data were rescaled to radians.'
+    prep = []
+    if n_echoes > 1:
+        but = (
+            ', except for the magnetic susceptibility, which was estimated from all of them'
+            if qsm
+            else ''
+        )
+        prep.append(
+            f'Each of the {n_echoes} echoes of the run was processed separately, as\n'
+            f'described below{but}.'
+        )
+
+    text = 'The raw phase data were rescaled to radians.'
     if denoise_method == 'svht':
-        prep += """
+        text += """
 Thermal noise was removed with *svht_denoise* [@svht_denoise].
 The magnitude and phase data were converted to real and imaginary parts, whose noise is
 zero-mean Gaussian, and each part was denoised separately, without a
@@ -1549,53 +1674,57 @@ The denoised real and imaginary parts were converted back to magnitude and phase
             'force': 'as requested with `--force slicetiming`',
             'fmriprep defaults': "following *fMRIPrep*'s default behavior",
         }.get(stc_source, 'as *fMRIPrep* had corrected the BOLD series')
-        prep += f"""
+        text += f"""
 The magnitude data were slice-time corrected to {slice_timing:0.3g}s with *3dTshift*
 from AFNI [@afni], {reason}."""
 
-    paragraphs.append(prep)
+    prep.append(text)
 
-    resampling = """\
+    text = """\
 To bring the data to the BOLD reference space without interpolating across phase wraps,
 the magnitude and (wrapped) phase data were converted to real and imaginary parts.
 These were resampled in a single interpolation step (cubic B-spline) with *nipost*,
 using the head-motion transforms estimated by *fMRIPrep* [@fmriprep1; @fmriprep2]"""
     if fieldmap:
-        resampling += f"""
+        text += f"""
 and correcting susceptibility distortions with the fieldmap {fieldmap} estimated by
 *fMRIPrep*, as for its preprocessed BOLD series"""
         if jacobian:
-            resampling += """
-(with Jacobian modulation, which scales the magnitude and leaves the phase unchanged)"""
+            text += """
+(with Jacobian modulation, which scales the magnitude and leaves the phase
+unchanged)"""
 
-    resampling += ', and converted back to magnitude and phase.'
-    paragraphs.append(resampling)
+    text += ', and converted back to magnitude and phase.'
+    prep.append(text)
 
     if unwrap:
         if multiecho:
-            paragraphs.append(
+            prep.append(
                 'The phase data of all echoes were unwrapped jointly with *warpkit*, '
                 'which uses ROMEO [@romeo].'
             )
         else:
-            paragraphs.append(
+            prep.append(
                 'The phase data were unwrapped in space with ROMEO [@romeo], '
                 'guided by the magnitude data.'
             )
 
+    sections.append(_section('Phase data preparation', prep))
+
+    derived = []
     if laynii:
         names = {
             'jolt': 'the phase jolt (the L1 norm of the second spatial derivatives of the phase)',
             'jump': 'the phase jump (the L1 norm of the first spatial derivatives of the phase)',
             'laplacian': 'the spatial Laplacian of the phase (from circular differences)',
         }
-        paragraphs.append(
+        derived.append(
             'From the wrapped phase, LayNii [@laynii] was used to compute '
             f'{_oxford_join(names[d] for d in laynii)}.'
         )
 
     if delta_phase:
-        paragraphs.append("""\
+        derived.append("""\
 The temporal phase change of each volume was extracted in the BOLD reference space by
 complex division [@chen2016phase; @chen2018perturbation]: the angle of the ratio of
 each volume to the middle steady-state volume [@chen2019phase], in radians,
@@ -1605,93 +1734,119 @@ As the phase change is only a linear signal where it does not wrap, the fraction
 steady-state volumes of each voxel with a phase change above pi/2 in magnitude was
 also computed, to identify the voxels near wrapping or dominated by noise.""")
 
-    if qsm:
-        paragraphs.append(_qsm_description(**qsm))
+    if derived:
+        sections.append(_section('Phase-derived maps', derived))
 
-    if spaces:
+    if qsm:
+        sections.append(_section('Quantitative susceptibility mapping', _qsm_description(**qsm)))
+
+    return '\n' + ''.join(sections)
+
+
+def _outputs_description(spaces, fieldmap=None, delta_phase=False):
+    """Methods boilerplate of the output spaces of one run.
+
+    >>> out = _outputs_description(['the BOLD reference space'])
+    >>> out.split('\\n\\n')[0].strip(), 'interpolation' in out
+    ('### Output spaces', False)
+    >>> 'head-motion,\\ncoregistration' in _outputs_description(['T1w'])
+    True
+    >>> 'computed in each' in _outputs_description(['T1w'], delta_phase=True)
+    True
+    >>> _outputs_description([])
+    ''
+    """
+    if not spaces:
+        return ''
+
+    text = f'The derivatives were written in {_oxford_join(spaces)}.'
+    if any(space != 'the BOLD reference space' for space in spaces):
         sdc = ', susceptibility distortion correction,' if fieldmap else ','
-        resampling = f"""\
-The derivatives were written in {_oxford_join(spaces)}.
+        text += f"""
 Derivatives computed from the data before head-motion correction were resampled to each
 space in a single interpolation step with *nipost*, combining the head-motion{sdc}
 coregistration, and spatial normalization transforms estimated by *fMRIPrep*, as each
 space requires; derivatives computed in the BOLD reference space were resampled from
 there with the coregistration and spatial normalization transforms."""
-        if delta_phase and any(space != 'the BOLD reference space' for space in spaces):
-            resampling += """
+        if delta_phase:
+            text += """
 The phase change, which wraps, was not interpolated: it was computed in each
 space from the real and imaginary parts, resampled there in a single interpolation step."""
 
         if fieldmap:
-            resampling += """
+            text += """
 The phase-derived maps were not modulated by the Jacobian of the distortion,
 as they do not measure signal intensity."""
 
-        paragraphs.append(resampling)
-
-    return '\n' + '\n\n'.join(paragraphs) + '\n\n'
+    return '\n' + _section('Output spaces', [text])
 
 
 def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm, fieldmap=False, fd_thresh=None):
-    """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM)."""
-    if fieldmap:
-        mask = (
-            "*fMRIPrep*'s brain mask was brought back onto the grid of the raw data, with "
-            'their susceptibility distortions, by inverting the mapping of its distortion '
-            'correction, and eroded by one voxel.'
-        )
-    else:
-        mask = (
-            "*fMRIPrep*'s brain mask was resampled onto the grid of the raw data, and "
-            'eroded by one voxel.'
-        )
-
-    text = """\
+    """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM), by paragraph."""
+    field = """\
 Magnetic susceptibility was reconstructed from every volume, in the native space of the run
 (before head-motion correction), following @kiersnowski2025, with *QSMxT* [@qsmxt]."""
     if n_echoes > 1:
-        text += f"""
+        field += f"""
 A field map and its noise map were estimated from the raw magnitude and phase data of the
 {n_echoes} echoes by a nonlinear fit of the complex data [@liu2013nonlinear], with
 Laplacian phase unwrapping [@schofield2003]."""
     else:
-        text += """
+        field += """
 A field map was estimated from the raw phase data by Laplacian phase unwrapping
 [@schofield2003], divided by the echo time, with the inverse of the magnitude as its
 noise map."""
 
-    text += f"""
+    background = """\
 The background field was removed with 2D V-SHARP in the slice planes, which also removes
 phase offsets that change from slice to slice, then 3D V-SHARP [@li2011vsharp;
 @wei2017joint], with kernel radii up to 20 mm, and projection onto dipole fields
-[@liu2011pdf].
-{mask}
+[@liu2011pdf]."""
+
+    if fieldmap:
+        mask = """\
+*fMRIPrep*'s brain mask was brought back onto the grid of the raw data, with their
+susceptibility distortions, by inverting the mapping of its distortion correction,
+and eroded by one voxel."""
+    else:
+        mask = """\
+*fMRIPrep*'s brain mask was resampled onto the grid of the raw data, and eroded by
+one voxel."""
+
+    mask += """
 It was moved with the head into each volume with the inverse of its head-motion transform,
 and restricted to the voxels whose inverse noise was at least its mean over the field of
 view, and whose local field gradient was at most 13 standard deviations above its
-geometric mean [@kiersnowski2025].
+geometric mean [@kiersnowski2025]."""
+
+    inversion = """\
 The susceptibility was computed by nonlinear total variation (FANSI; @milovic2018fansi),
 with a regularization parameter of 2e-4 and unit weights."""
     if two_pass:
-        text += """
+        inversion += """
 With two-pass masking [@karsa2020], the voxels left out of the mask were filled from a
 second inversion, with the holes of the mask filled."""
 
-    text += """
+    inversion += """
 The susceptibility, in ppm, was not referenced to any region."""
+    paragraphs = [field, background, mask, inversion]
+
     if epi_qsm:
         what = 'Besides the susceptibility series (fQSM), ' if fqsm else ''
-        text += f"""
-{what}EPI-QSM was computed in each output space as the temporal 10% trimmed mean of the
-susceptibility of the steady-state volumes (leaving out the lowest and highest 10% of the
-values of each voxel), in each voxel over the volumes whose mask (resampled with the
-series) contained it, and only in the voxels within at least half of the volume masks."""
+        text = f"""\
+{what}EPI-QSM was computed in each output space as the
+temporal 10% trimmed mean of the susceptibility of the steady-state volumes (leaving out
+the lowest and highest 10% of the values of each voxel), in each voxel over the volumes
+whose mask (resampled with the series) contained it, and only in the voxels within at
+least half of the volume masks."""
         if fd_thresh is not None:
             text += f"""
 Volumes with a framewise displacement [@power_fd_dvars] above {fd_thresh} mm were left out
 of the average."""
 
-    return text
+        paragraphs.append(text)
+
+    return paragraphs
 
 
 def _prefix(subid):

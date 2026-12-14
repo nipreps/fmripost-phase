@@ -736,3 +736,43 @@ def test_qsm_output_names(tmp_path, desc, shape, expected):
     out_file = out_file[0] if isinstance(out_file, list) else out_file
     assert out_file.endswith(f'sub-01/func/{expected}')
     assert (tmp_path / 'out' / 'sub-01' / 'func' / expected.replace('.nii.gz', '.json')).exists()
+
+
+@pytest.mark.parametrize(('with_confounds', 'with_aseg'), [(True, True), (False, False)])
+def test_epi_qsm_plot(tmp_path, with_confounds, with_aseg):
+    """The EPI-QSM reportlet, with or without the FD trace and the outlines."""
+    from pathlib import Path
+
+    from fmripost_phase.interfaces.plotting import EPIQSMPlot
+
+    rng = np.random.default_rng(0)
+    chi = np.zeros((20, 20, 12), dtype=np.float32)
+    chi[4:16, 4:16, 2:10] = rng.normal(0, 0.05, (12, 12, 8))
+    in_file = tmp_path / 'chi.nii.gz'
+    nb.Nifti1Image(chi, np.diag([2.0, 2.0, 2.0, 1.0])).to_filename(in_file)
+    metadata = {
+        'TrimFraction': 0.1,
+        'ExcludedVolumes': [4, 5],
+        'VolumeOutlierScores': [None, 3.0, 1.0, -0.5, 2.5, 0.0, -1.0, 0.2],
+    }
+    inputs = {'in_file': str(in_file), 'metadata': metadata}
+    if with_confounds:
+        confounds = tmp_path / 'confounds.tsv'
+        fd = ['n/a', '0.1', '0.05', '0.1', '0.4', '0.3', '0.1', '0.05']
+        confounds.write_text('framewise_displacement\n' + '\n'.join(fd) + '\n')
+        inputs.update(confounds_file=str(confounds), fd_thresh=0.2)
+
+    if with_aseg:
+        # A putamen and a ventricle, FreeSurfer labels 12 and 4
+        aseg = np.zeros(chi.shape, dtype=np.int16)
+        aseg[6:9, 6:9, 4:7] = 12
+        aseg[11:13, 10:14, 5:8] = 4
+        aseg_file = tmp_path / 'aseg.nii.gz'
+        nb.Nifti1Image(aseg, np.diag([2.0, 2.0, 2.0, 1.0])).to_filename(aseg_file)
+        inputs['segmentation'] = str(aseg_file)
+
+    result = EPIQSMPlot(**inputs).run(cwd=tmp_path)
+
+    out_report = Path(result.outputs.out_report)
+    assert out_report.suffix == '.svg'
+    assert out_report.stat().st_size > 1000

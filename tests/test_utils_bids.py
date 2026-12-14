@@ -71,3 +71,27 @@ def test_write_derivative_description_dataset_links(tmp_path):
     desc = json.loads((out_dir / 'dataset_description.json').read_text())
     names = [entry['Name'] for entry in desc['GeneratedBy']]
     assert names == ['fMRIPost-Phase', 'fMRIPrep']
+
+
+def test_confounds_keep_echo(tmp_path):
+    """Each echo's confounds file keeps the echo entity, as each echo has its own."""
+    from pathlib import Path
+
+    from fmripost_phase.interfaces.bids import DerivativesDataSink
+
+    in_file = tmp_path / 'confounds.tsv'
+    in_file.write_text('a\n1\n')
+    sink = DerivativesDataSink(
+        base_directory=str(tmp_path / 'out'),
+        source_file=str(
+            tmp_path / 'sub-01' / 'func' / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz',
+        ),
+        in_file=str(in_file),
+        desc='confounds',
+        suffix='timeseries',
+        extension='.tsv',
+    )
+    out_file = sink.run().outputs.out_file
+    assert Path(out_file).name == (
+        'sub-01_task-rest_echo-2_part-mag_desc-confounds_timeseries.tsv'
+    )
