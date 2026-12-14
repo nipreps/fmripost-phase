@@ -741,12 +741,19 @@ def init_single_run_wf(bold_file):
                 field_strength=qsm['field_strength'],
                 slice_encoding_direction=qsm['slice_encoding_direction'],
                 two_pass=not config.workflow.qsm_one_pass,
+                # One volume per thread, as qsmxt's inversion scales poorly with threads
                 n_threads=omp_nthreads,
+                threads_per_volume=1,
             ),
             name='qsm_series',
             n_procs=omp_nthreads,
-            # Every echo's magnitude and phase, as float32, and the output series
-            mem_gb=mem_gb['filesize'] * (2 * len(qsm['magnitude']) + 1) * 2,
+            # Every echo's magnitude and phase, as float32, and the output series, plus
+            # about 1 kB per voxel for each volume in flight (850 bytes measured with a
+            # 96 x 96 x 64 grid: 460 in Python and 380 in qsmxt)
+            mem_gb=(
+                mem_gb['filesize'] * (2 * len(qsm['magnitude']) + 1) * 2
+                + omp_nthreads * bold_shape[0] * bold_shape[1] * bold_shape[2] * 1e3 / 1e9
+            ),
         )
 
     # Estimate respiration from the phase, slice by slice. This needs the slice times,

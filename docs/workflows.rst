@@ -215,8 +215,11 @@ so that its slices are the acquired slices, and B0 has its direction in the scan
    is repeated with the holes of the mask filled, and fills them.
    ``--qsm-one-pass`` leaves them empty, and about halves the time of the inversion.
 
-The reconstruction takes far longer than the other derivatives: tens of seconds to
-minutes per volume, depending on the matrix size, with ``--omp-nthreads`` threads.
+The reconstruction takes far longer than the other derivatives: about 25 seconds of
+computation per volume with a 96 x 96 x 64 matrix and 3 echoes, more with larger
+matrices. The inversion scales poorly with threads, so ``--omp-nthreads`` volumes are
+reconstructed at once, each on one thread (about 5.5 seconds per volume with 8 threads,
+for that matrix), with about 1 kB of memory per voxel for each of them.
 The susceptibility series is then resampled to each output space in a single
 interpolation step, and EPI-QSM is its temporal mean there. The mask of each volume is
 resampled alike, and each voxel is averaged over the volumes whose resampled mask

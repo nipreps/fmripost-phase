@@ -260,6 +260,8 @@ def test_init_single_run_wf_qsm(phase_config):
     assert qsm_series.inputs.magnitude == [_bold_file()]
     assert qsm_series.inputs.field_strength == 3.0
     assert qsm_series.inputs.two_pass is True
+    assert qsm_series.inputs.threads_per_volume == 1
+    assert qsm_series.inputs.n_threads == qsm_series.n_procs
     assert qsm_series.inputs.slice_encoding_direction == 'k'
     assert qsm_series.inputs.phase[0].endswith('_part-phase_bold.nii.gz')
     assert qsm_series.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')

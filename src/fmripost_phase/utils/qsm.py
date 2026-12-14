@@ -529,3 +529,28 @@ def to_volume(mask, matrix, affine):
         cval=0.0,
     )
     return moved > 0.5
+
+
+def qsm_workers(n_threads, threads_per_volume, n_vols):
+    """Split ``n_threads`` threads into volumes reconstructed at once, and threads for each.
+
+    Returns
+    -------
+    :obj:`tuple`
+        The threads for each volume, and the number of volumes reconstructed at once.
+
+    Examples
+    --------
+    >>> qsm_workers(8, 1, 300)
+    (1, 8)
+    >>> qsm_workers(8, 4, 300)
+    (4, 2)
+    >>> qsm_workers(8, 3, 300)
+    (3, 2)
+    >>> qsm_workers(2, 4, 300)
+    (2, 1)
+    >>> qsm_workers(8, 1, 3)
+    (1, 3)
+    """
+    threads = max(1, min(threads_per_volume, n_threads))
+    return threads, max(1, min(n_vols, n_threads // threads))

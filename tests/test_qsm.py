@@ -320,8 +320,11 @@ def test_qsm_series(tmp_path, n_echoes, two_pass):
         field_strength=3.0,
         max_radius=10.0,
         two_pass=two_pass,
+        # Both volumes at once
+        n_threads=2,
         **kwargs,
     ).run(cwd=tmp_path)
+    assert not list((tmp_path / 'qsm_volumes').glob('vol-*'))
 
     qsm = nb.load(result.outputs.out_file).get_fdata()
     masks = nb.load(result.outputs.volume_masks).get_fdata() > 0
@@ -339,6 +342,68 @@ def test_qsm_series(tmp_path, n_echoes, two_pass):
         assert (defined & sphere).sum() > 0.5 * sphere.sum()
         assert volume[defined & sphere].mean() > 0.05
         assert np.corrcoef(volume[defined], chi[defined])[0, 1] > 0.6
+
+
+def _write_phantom(tmp_path, n_echoes, n_vols):
+    rng = np.random.default_rng(5)
+    magnitude, phase, echo_times, _, _, brain, voxel = _qsm_phantom(n_echoes, n_vols, rng)
+    affine = np.diag([voxel, voxel, voxel, 1.0])
+    mag_files, phase_files = [], []
+    for i_echo in range(n_echoes):
+        mag_files.append(str(tmp_path / f'mag{i_echo}.nii.gz'))
+        phase_files.append(str(tmp_path / f'phase{i_echo}.nii.gz'))
+        nb.Nifti1Image(magnitude[i_echo].astype(np.float32), affine).to_filename(mag_files[-1])
+        nb.Nifti1Image(phase[i_echo].astype(np.float32), affine).to_filename(phase_files[-1])
+
+    return mag_files, phase_files, echo_times, brain, affine
+
+
+@pytest.mark.skipif(shutil.which('qsmxt') is None, reason='qsmxt is not installed')
+def test_qsm_series_parallel_matches_serial(tmp_path):
+    """Volumes reconstructed at once give the same series as one after another."""
+    mag_files, phase_files, echo_times, brain, affine = _write_phantom(tmp_path, 1, 3)
+    nb.Nifti1Image(brain.astype(np.uint8), affine).to_filename(tmp_path / 'mask.nii.gz')
+    outputs = []
+    for n_threads in (1, 3):
+        cwd = tmp_path / f'threads-{n_threads}'
+        cwd.mkdir()
+        result = QSMSeries(
+            magnitude=mag_files,
+            phase=phase_files,
+            echo_times=echo_times,
+            field_strength=3.0,
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            max_radius=10.0,
+            two_pass=False,
+            n_threads=n_threads,
+        ).run(cwd=cwd)
+        outputs.append(
+            (
+                nb.load(result.outputs.out_file).get_fdata(),
+                nb.load(result.outputs.volume_masks).get_fdata(),
+            )
+        )
+
+    np.testing.assert_array_equal(outputs[0][1], outputs[1][1])
+    np.testing.assert_allclose(outputs[0][0], outputs[1][0], atol=1e-6)
+    # Each volume is its own reconstruction, not a copy of another
+    assert not np.array_equal(outputs[1][0][..., 0], outputs[1][0][..., 1])
+
+
+@pytest.mark.skipif(shutil.which('qsmxt') is None, reason='qsmxt is not installed')
+def test_qsm_series_parallel_error(tmp_path):
+    """A volume that fails stops the reconstruction with its error."""
+    mag_files, phase_files, echo_times, brain, affine = _write_phantom(tmp_path, 1, 2)
+    nb.Nifti1Image(np.zeros(brain.shape, np.uint8), affine).to_filename(tmp_path / 'm.nii.gz')
+    with pytest.raises((RuntimeError, ValueError)):
+        QSMSeries(
+            magnitude=mag_files,
+            phase=phase_files,
+            echo_times=echo_times,
+            field_strength=3.0,
+            mask_file=str(tmp_path / 'm.nii.gz'),
+            n_threads=2,
+        ).run(cwd=tmp_path)
 
 
 def test_qsm_series_checks_echoes(tmp_path):

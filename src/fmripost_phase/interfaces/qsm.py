@@ -233,7 +233,21 @@ class _QSMSeriesInputSpec(BaseInterfaceInputSpec):
         usedefault=True,
         desc='Fill the holes of the inversion mask from a second inversion (two-pass masking)',
     )
-    n_threads = traits.Int(1, usedefault=True, nohash=True, desc='Threads for qsmxt')
+    n_threads = traits.Int(
+        1,
+        usedefault=True,
+        nohash=True,
+        desc='Threads in all, shared by the volumes reconstructed at once',
+    )
+    threads_per_volume = traits.Int(
+        1,
+        usedefault=True,
+        nohash=True,
+        desc=(
+            "Threads of qsmxt for each volume: qsmxt's inversion scales poorly with threads, "
+            'so one volume per thread gets the most volumes done (but needs the most memory)'
+        ),
+    )
 
 
 class _QSMSeriesOutputSpec(TraitedSpec):
@@ -271,11 +285,15 @@ class QSMSeries(SimpleInterface):
     output_spec = _QSMSeriesOutputSpec
 
     def _run_interface(self, runtime):
+        import shutil
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
         from fmripost_phase.utils.qsm import (
             b0_direction,
             default_radii,
             evenly_spaced,
             phase_to_radians,
+            qsm_workers,
             run_mask,
             to_reference,
             to_volume,
@@ -366,23 +384,28 @@ class QSMSeries(SimpleInterface):
         b0 = [f'{value:.6f}' for value in b0_direction(affine)]
         tes = [f'{te:.6f}' for te in self.inputs.echo_times]
         complex_fit = evenly_spaced(self.inputs.echo_times)
-        n_threads = self.inputs.n_threads
+        threads, n_workers = qsm_workers(
+            self.inputs.n_threads,
+            self.inputs.threads_per_volume,
+            n_vols,
+        )
 
         work = os.path.abspath('qsm_volumes')
         os.makedirs(work, exist_ok=True)
-
-        def path(name):
-            return os.path.join(work, name)
-
         # Unit weights for the inversion, as in Kiersnowski et al. (2025)
-        ones_file = _write(np.ones(mask.shape), affine, path('ones.nii'))
+        ones_file = _write(np.ones(mask.shape), affine, os.path.join(work, 'ones.nii'))
         # The echo time the inversion converts the field to phase at: the echo spacing
         # matches the complex fit's phase per echo spacing
         fansi_te = 'spacing' if n_echoes > 1 else 'first'
 
-        chi = np.zeros(magnitude.shape[:4], dtype=np.float32)
-        defined = np.zeros(magnitude.shape[:4], dtype=np.uint8)
-        for i_vol in range(n_vols):
+        def reconstruct(i_vol):
+            """Reconstruct one volume, in a folder of its own, removed once it is done."""
+            vol_dir = os.path.join(work, f'vol-{i_vol:05d}')
+            os.makedirs(vol_dir, exist_ok=True)
+
+            def path(name):
+                return os.path.join(vol_dir, name)
+
             # The brain mask, where the head is in this volume
             volume_mask = mask if motion is None else to_volume(mask, motion[i_vol], affine)
             mask_file = _write(volume_mask, affine, path('mask.nii'), dtype=np.uint8)
@@ -415,7 +438,7 @@ class QSMSeries(SimpleInterface):
                     path('noise.nii'),
                 ]
 
-            _run_qsmxt(args, n_threads, work)
+            _run_qsmxt(args, threads, vol_dir)
             field = nb.load(path('field.nii')).get_fdata()
             field_mask = np.asanyarray(nb.load(path('field_mask.nii')).dataobj) > 0
             field_mask &= volume_mask
@@ -454,8 +477,8 @@ class QSMSeries(SimpleInterface):
                     '--magnitude',
                     magnitude_file,
                 ],
-                n_threads,
-                work,
+                threads,
+                vol_dir,
             )
             local = nb.load(path('local.nii')).get_fdata()
 
@@ -476,14 +499,19 @@ class QSMSeries(SimpleInterface):
                 passes.append((filled, 'chi_filled.nii'))
 
             maps = []
-            for pass_mask, out_name in passes:
+            for i_pass, (pass_mask, out_name) in enumerate(passes):
                 _run_qsmxt(
                     [
                         'invert',
                         'fansi',
                         path('local.nii'),
                         '--mask',
-                        _write(pass_mask, affine, path('pass_mask.nii'), dtype=np.uint8),
+                        _write(
+                            pass_mask,
+                            affine,
+                            path(f'pass{i_pass}_mask.nii'),
+                            dtype=np.uint8,
+                        ),
                         '--output',
                         path(out_name),
                         '--b0-direction',
@@ -497,18 +525,36 @@ class QSMSeries(SimpleInterface):
                         '--fansi-te',
                         fansi_te,
                     ],
-                    n_threads,
-                    work,
+                    threads,
+                    vol_dir,
                 )
                 maps.append(nb.load(path(out_name)).get_fdata())
 
             volume = np.where(tight, maps[0], 0)
-            defined[:, :, :, i_vol] = tight
+            volume_defined = tight.copy()
             if self.inputs.two_pass:
                 volume = np.where(filled & ~tight, maps[1], volume)
-                defined[:, :, :, i_vol] |= filled
+                volume_defined |= filled
 
-            chi[:, :, :, i_vol] = volume
+            # The intermediate files of hundreds of volumes would fill the disk
+            shutil.rmtree(vol_dir)
+            return volume, volume_defined
+
+        chi = np.zeros(magnitude.shape[:4], dtype=np.float32)
+        defined = np.zeros(magnitude.shape[:4], dtype=np.uint8)
+        # The volumes are independent, and qsmxt's inversion scales poorly with threads,
+        # so several volumes are reconstructed at once. The work is done in subprocesses
+        # and NumPy, which release the GIL.
+        with ThreadPoolExecutor(max_workers=n_workers) as executor:
+            futures = {executor.submit(reconstruct, i_vol): i_vol for i_vol in range(n_vols)}
+            try:
+                for future in as_completed(futures):
+                    volume, volume_defined = future.result()
+                    chi[:, :, :, futures[future]] = volume
+                    defined[:, :, :, futures[future]] = volume_defined
+            except BaseException:
+                executor.shutdown(wait=True, cancel_futures=True)
+                raise
 
         out_img = nb.Nifti1Image(chi, affine, ref_img.header)
         out_img.set_data_dtype(np.float32)
