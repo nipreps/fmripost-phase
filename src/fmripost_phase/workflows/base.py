@@ -333,6 +333,7 @@ def init_single_run_wf(bold_file):
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost_phase.interfaces.qsm import QSMSeries, QSMTemporalMean
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
     from fmripost_phase.utils.bids import (
         CARPET_TEMPLATE,
@@ -403,6 +404,10 @@ def init_single_run_wf(bold_file):
         fmriprep_dirs=datasets,
     )
     stc = generation.stc
+
+    # Susceptibility maps combine the echoes of a run, so they are reconstructed once,
+    # in the workflow of the run's first echo, from every echo's raw data
+    qsm = _qsm_inputs(bold_file, bold_metadata) if _builds_qsm(bold_file) else None
 
     inputnode = pe.Node(
         niu.IdentityInterface(
@@ -723,6 +728,27 @@ def init_single_run_wf(bold_file):
         )
         workflow.connect([(denoise_buffer, calc_laplacian, [('phase', 'in_file')])])
 
+    if qsm:
+        # Reconstruct a susceptibility map from every volume, in the run's native space,
+        # from the raw magnitude and phase of every echo. The phase is converted to
+        # radians with the same scale for every echo, and the brain mask follows the head.
+        qsm_series = pe.Node(
+            QSMSeries(
+                magnitude=qsm['magnitude'],
+                phase=qsm['phase'],
+                hmc_xfm=run_inputs.hmc,
+                echo_times=qsm['echo_times'],
+                field_strength=qsm['field_strength'],
+                slice_encoding_direction=qsm['slice_encoding_direction'],
+                two_pass=not config.workflow.qsm_one_pass,
+                n_threads=omp_nthreads,
+            ),
+            name='qsm_series',
+            n_procs=omp_nthreads,
+            # Every echo's magnitude and phase, as float32, and the output series
+            mem_gb=mem_gb['filesize'] * (2 * len(qsm['magnitude']) + 1) * 2,
+        )
+
     # Estimate respiration from the phase, slice by slice. This needs the slice times,
     # and is meant for multiband data, whose many slice groups per TR sample breathing
     # well above the TR's Nyquist rate.
@@ -788,6 +814,10 @@ def init_single_run_wf(bold_file):
     if config.workflow.laplacian:
         native_derivatives['laplacian'] = (calc_laplacian, 'out_file')
 
+    if qsm:
+        # Written with --fqsm, and averaged in each space with --epi-qsm
+        native_derivatives['fQSM'] = (qsm_series, 'out_file')
+
     # Derivatives computed in the BOLD reference space
     boldref_derivatives = {}
     if config.workflow.regression_method:
@@ -807,8 +837,12 @@ def init_single_run_wf(bold_file):
         'phaseDenoised': {'part': 'mag', 'suffix': 'bold'},
         'phaseNoise': {'part': 'phase', 'suffix': 'bold'},
         'deltaPhase': {'part': 'phase', 'suffix': 'bold'},
+        # The echoes are combined, and susceptibility is neither magnitude nor phase
+        'fQSM': {'suffix': 'Chimap', 'dismiss_entities': ['echo', 'part']},
     }
     derivatives = [*native_derivatives, *boldref_derivatives]
+    # The susceptibility series is computed for EPI-QSM, but only written with --fqsm
+    written = [d for d in derivatives if d != 'fQSM' or config.workflow.fqsm]
 
     # Every derivative in the BOLD reference space, for the carpet plots and outputs
     boldref_buffer = pe.Node(
@@ -884,17 +918,49 @@ def init_single_run_wf(bold_file):
                 'noise, and cannot be analyzed as a linear signal.'
             ),
         },
+        'fQSM': {
+            'Description': (
+                'Magnetic susceptibility of each volume (functional QSM), reconstructed '
+                'from the magnitude and phase of every echo with QSMxT, in the native '
+                'space of the run, and not referenced to any region.'
+            ),
+            'Units': 'ppm',
+        },
+        'EPIQSM': {
+            'Description': (
+                'Temporal mean of the magnetic susceptibility of the steady-state volumes '
+                '(EPI-QSM), averaged where each voxel was within the volume masks, and not '
+                'referenced to any region.'
+            ),
+            'Units': 'ppm',
+        },
     }
 
     def _sidecar(derivative, space_plan):
         """The sidecar of a derivative in one space, with the files it comes from."""
+        if derivative in ('fQSM', 'EPIQSM'):
+            # Every echo's raw magnitude and phase
+            return {
+                **_space_sidecar(
+                    derivative_sidecars[derivative],
+                    [*qsm['magnitude'], *qsm['phase']],
+                    space_plan,
+                ),
+                'EchoTime': qsm['echo_times'],
+                'MagneticFieldStrength': qsm['field_strength'],
+            }
+
         sources = [phase_file]
         if derivative in boldref_derivatives or derivative == 'deltaPhaseWrap':
             # Phase regression fits the phase to the magnitude, and the phase change
             # comes from the phase resampled through the real and imaginary parts
             sources.insert(0, bold_file)
 
-        sources.append(run_inputs.hmc)
+        return _space_sidecar(derivative_sidecars[derivative], sources, space_plan)
+
+    def _space_sidecar(description, sources, space_plan):
+        """A sidecar with the raw ``sources`` and the transforms to one space."""
+        sources = [*sources, run_inputs.hmc]
         if run_inputs.fmap_id:
             sources += [run_inputs.run2fmap, *listify(run_inputs.fieldmap['coeffs'])]
 
@@ -905,7 +971,7 @@ def init_single_run_wf(bold_file):
             sources.append(space_plan.anat2std)
 
         return {
-            **derivative_sidecars[derivative],
+            **description,
             **sidecar_base,
             'Sources': [bids_uri(path, dataset_links) for path in sources],
         }
@@ -913,7 +979,7 @@ def init_single_run_wf(bold_file):
     # Carpet plots of the derivatives in the BOLD reference space. fMRIPrep's
     # MNI152NLin2009cAsym segmentation is warped there with the inverse of its
     # coregistration and normalization transforms.
-    std2anat = collect_std2anat(datasets, run_inputs.entities) if derivatives else None
+    std2anat = collect_std2anat(datasets, run_inputs.entities) if written else None
     missing = [
         name
         for name, value in (
@@ -923,14 +989,14 @@ def init_single_run_wf(bold_file):
         )
         if not value
     ]
-    if derivatives and missing:
+    if written and missing:
         warn_or_raise(
             f'No carpet plots of the derivatives of {Path(bold_file).name}: '
             f'fMRIPrep wrote no {", ".join(missing)}.'
         )
-    elif derivatives:
+    elif written:
         coreg_chain = list(run_inputs.coreg_chain)
-        for derivative in derivatives:
+        for derivative in written:
             deriv_carpetplot_wf = init_carpetplot_wf(
                 mem_gb=mem_gb['resampled'],
                 metadata=bold_metadata,
@@ -996,6 +1062,43 @@ def init_single_run_wf(bold_file):
                 ])  # fmt:skip
                 source = (deriv_space_wf, 'outputnode.out_file')
 
+            if derivative == 'fQSM' and config.workflow.epi_qsm:
+                # EPI-QSM: the temporal mean of the susceptibility series in this space,
+                # over the volumes whose mask (resampled alike) contains each voxel
+                masks_space_wf = _init_resample_wf(
+                    f'fQSMmasks_{slug}_wf',
+                    processing if space_plan.kind == 'func' else space_plan,
+                    jacobian=False,
+                )
+                qsm_mean = pe.Node(
+                    QSMTemporalMean(skip_vols=skip_vols),
+                    name=f'qsm_mean_{slug}',
+                    mem_gb=mem_gb['resampled'] * 4,
+                )
+                epi_meta = {
+                    key: value
+                    for key, value in _sidecar('EPIQSM', space_plan).items()
+                    if key not in ('RepetitionTime', 'SliceTimingCorrected')
+                }
+                ds_epi_qsm = pe.Node(
+                    DerivativesDataSink(
+                        compress=True,
+                        meta_dict=epi_meta,
+                        **space_plan.entities,
+                        **derivative_metadata['fQSM'],
+                    ),
+                    name=f'ds_EPIQSM_{slug}',
+                )
+                workflow.connect([
+                    (qsm_series, masks_space_wf, [('volume_masks', 'inputnode.bold_minimal')]),
+                    (source[0], qsm_mean, [(source[1], 'in_file')]),
+                    (masks_space_wf, qsm_mean, [('outputnode.bold', 'mask_file')]),
+                    (qsm_mean, ds_epi_qsm, [('out_file', 'in_file')]),
+                ])  # fmt:skip
+
+            if derivative not in written:
+                continue
+
             ds_deriv = pe.Node(
                 DerivativesDataSink(
                     desc=derivative,
@@ -1040,10 +1143,86 @@ def init_single_run_wf(bold_file):
         unwrap=True,
         laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
         delta_phase=bool(config.workflow.delta_phase),
+        qsm=(
+            {
+                'n_echoes': len(qsm['magnitude']),
+                'two_pass': not config.workflow.qsm_one_pass,
+                'fqsm': bool(config.workflow.fqsm),
+                'epi_qsm': bool(config.workflow.epi_qsm),
+            }
+            if qsm
+            else None
+        ),
         spaces=[_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
     )
 
     return clean_datasinks(workflow, source_file=bold_file)
+
+
+def _builds_qsm(bold_file):
+    """Whether the workflow of ``bold_file`` reconstructs the run's susceptibility maps.
+
+    They are requested with ``--fqsm`` or ``--epi-qsm``, and combine every echo of a run,
+    so only the workflow of a run's first echo reconstructs them.
+    """
+    from fmripost_phase.utils.collect import first_echoes, run_echoes
+
+    if not (config.workflow.fqsm or config.workflow.epi_qsm):
+        return False
+
+    return first_echoes(run_echoes(bold_file)) == [str(bold_file)]
+
+
+def _qsm_inputs(bold_file, metadata):
+    """The raw data and metadata of every echo of ``bold_file``'s run, for QSM.
+
+    Returns
+    -------
+    :obj:`dict`
+        ``magnitude`` and ``phase`` (one raw file per echo, in echo order),
+        ``echo_times`` (in seconds), ``field_strength`` (in tesla) and
+        ``slice_encoding_direction``.
+
+    Raises
+    ------
+    ValueError
+        If the field strength, or an echo time, is missing from the metadata.
+    """
+    from fmripost_phase.utils.bids import collect_raw_phase
+    from fmripost_phase.utils.collect import run_echoes
+    from fmripost_phase.workflows.runs import warn_or_raise
+
+    layout = config.execution.layout
+    field_strength = metadata.get('MagneticFieldStrength')
+    if not field_strength:
+        raise ValueError(
+            f'QSM (--fqsm, --epi-qsm) needs the MagneticFieldStrength of {bold_file}, '
+            'which its metadata lacks.'
+        )
+
+    magnitude = sorted(
+        run_echoes(bold_file),
+        key=lambda path: layout.get_metadata(path).get('EchoTime', 0),
+    )
+    echo_times = [layout.get_metadata(path).get('EchoTime') for path in magnitude]
+    if None in echo_times:
+        raise ValueError(f'QSM needs the EchoTime of every echo of {bold_file}.')
+
+    slice_encoding_direction = metadata.get('SliceEncodingDirection')
+    if slice_encoding_direction is None:
+        warn_or_raise(
+            f'The metadata of {bold_file} lack SliceEncodingDirection, so QSM assumes '
+            "the slices are along the image's third axis (k) for 2D V-SHARP."
+        )
+        slice_encoding_direction = 'k'
+
+    return {
+        'magnitude': magnitude,
+        'phase': [collect_raw_phase(layout, path) for path in magnitude],
+        'echo_times': [float(te) for te in echo_times],
+        'field_strength': float(field_strength),
+        'slice_encoding_direction': slice_encoding_direction,
+    }
 
 
 def _check_unsupported_options():
@@ -1257,12 +1436,15 @@ def _run_description(
     jacobian=False,
     stc_source=None,
     delta_phase=False,
+    qsm=None,
 ):
     """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
     ``slice_timing`` is the reference time of the slice-timing correction of the
     magnitude, in seconds, or ``None`` if it was not corrected.
     ``delta_phase`` is whether the temporal phase change was computed.
+    ``qsm`` describes the susceptibility maps, if any were reconstructed: a dictionary
+    with ``n_echoes``, ``two_pass``, ``fqsm`` and ``epi_qsm``.
 
     >>> text = _run_description(None, None, False, True, ['jolt'], ['MNI152NLin6Asym'])
     >>> 'ROMEO' in text and 'LayNii' in text and 'svht_denoise' not in text
@@ -1280,6 +1462,14 @@ def _run_description(
     True
     >>> delta = _run_description(None, None, False, True, [], ['T1w'], delta_phase=True)
     >>> 'complex division' in delta and 'chen2019phase' in delta and 'computed in each' in delta
+    True
+    >>> qsm = {'n_echoes': 3, 'two_pass': True, 'fqsm': True, 'epi_qsm': True}
+    >>> me = _run_description(None, None, False, True, [], ['T1w'], qsm=qsm)
+    >>> 'nonlinear fit' in me and '2D V-SHARP' in me and 'karsa2020' in me and 'EPI-QSM' in me
+    True
+    >>> qsm = {'n_echoes': 1, 'two_pass': False, 'fqsm': True, 'epi_qsm': False}
+    >>> se = _run_description(None, None, False, True, [], ['T1w'], qsm=qsm)
+    >>> 'echo time' in se and 'karsa2020' not in se and 'EPI-QSM' not in se
     True
     """
     paragraphs = []
@@ -1359,6 +1549,9 @@ As the phase change is only a linear signal where it does not wrap, the fraction
 steady-state volumes of each voxel with a phase change above pi/2 in magnitude was
 also computed, to identify the voxels near wrapping or dominated by noise.""")
 
+    if qsm:
+        paragraphs.append(_qsm_description(**qsm))
+
     if spaces:
         sdc = ', susceptibility distortion correction,' if fieldmap else ','
         resampling = f"""\
@@ -1381,6 +1574,53 @@ as they do not measure signal intensity."""
         paragraphs.append(resampling)
 
     return '\n' + '\n\n'.join(paragraphs) + '\n\n'
+
+
+def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm):
+    """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM)."""
+    text = """\
+Magnetic susceptibility was reconstructed from every volume, in the native space of the run
+(before head-motion correction), following @kiersnowski2025, with *QSMxT* [@qsmxt]."""
+    if n_echoes > 1:
+        text += f"""
+A field map and its noise map were estimated from the raw magnitude and phase data of the
+{n_echoes} echoes by a nonlinear fit of the complex data [@liu2013nonlinear], with
+Laplacian phase unwrapping [@schofield2003]."""
+    else:
+        text += """
+A field map was estimated from the raw phase data by Laplacian phase unwrapping
+[@schofield2003], divided by the echo time, with the inverse of the magnitude as its
+noise map."""
+
+    text += """
+The background field was removed with 2D V-SHARP in the slice planes, which also removes
+phase offsets that change from slice to slice, then 3D V-SHARP [@li2011vsharp;
+@wei2017joint], with kernel radii up to 20 mm, and projection onto dipole fields
+[@liu2011pdf].
+The brain mask, computed with *Nilearn* from the temporal mean magnitude of the first
+echo after head-motion correction, eroded by one voxel, and moved with the head into each
+volume with the inverse of its head-motion transform, was restricted to the voxels whose
+inverse noise was at least its mean over the field of view, and whose local field gradient
+was at most
+13 standard deviations above its geometric mean [@kiersnowski2025].
+The susceptibility was computed by nonlinear total variation (FANSI; @milovic2018fansi),
+with a regularization parameter of 2e-4 and unit weights."""
+    if two_pass:
+        text += """
+With two-pass masking [@karsa2020], the voxels left out of the mask were filled from a
+second inversion, with the holes of the mask filled."""
+
+    text += """
+The susceptibility, in ppm, was not referenced to any region."""
+    if epi_qsm:
+        what = 'Besides the susceptibility series (fQSM), ' if fqsm else ''
+        text += f"""
+{what}EPI-QSM was computed in each output space as the temporal mean of the susceptibility
+of the steady-state volumes, in each voxel over the volumes whose mask (resampled with
+the series) contained it, and only in the voxels within at least half of the volume
+masks."""
+
+    return text
 
 
 def _prefix(subid):

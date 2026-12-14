@@ -253,6 +253,41 @@ def _build_parser(**kwargs):
         ),
     )
     g_phase.add_argument(
+        '--fqsm',
+        dest='fqsm',
+        action='store_true',
+        default=False,
+        help=(
+            'Reconstruct a quantitative susceptibility map (QSM) from every volume, with QSMxT, '
+            'and output the susceptibility time series (functional QSM), in ppm. '
+            'The echoes of a multi-echo run are combined. '
+            'This needs MagneticFieldStrength in the BOLD metadata, and takes far longer '
+            'than the other derivatives.'
+        ),
+    )
+    g_phase.add_argument(
+        '--epi-qsm',
+        dest='epi_qsm',
+        action='store_true',
+        default=False,
+        help=(
+            'Output the temporal mean of the susceptibility maps of the steady-state volumes '
+            '(EPI-QSM), in ppm. It is computed from the same per-volume reconstructions '
+            'as --fqsm.'
+        ),
+    )
+    g_phase.add_argument(
+        '--qsm-one-pass',
+        dest='qsm_one_pass',
+        action='store_true',
+        default=False,
+        help=(
+            'Invert each volume once, with the mask without its noisy or steep voxels, '
+            'leaving them empty, instead of filling them from a second inversion '
+            '(two-pass masking). This about halves the time of the dipole inversion.'
+        ),
+    )
+    g_phase.add_argument(
         '--respiration',
         dest='respiration',
         action='store_true',

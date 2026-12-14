@@ -50,6 +50,9 @@ def phase_config(monkeypatch):
             'slice_time_ref',
             'regression_method',
             'delta_phase',
+            'fqsm',
+            'epi_qsm',
+            'qsm_one_pass',
             'respiration',
             'retroicor',
             'unwrap_phase',
@@ -243,6 +246,114 @@ def test_init_single_run_wf_delta_phase(phase_config):
     run_wf = init_single_run_wf(_bold_file())
     assert run_wf.get_node('delta_phase_boldref') is None
     assert not [name for name in run_wf.list_node_names() if 'deltaPhase' in name]
+
+
+def test_init_single_run_wf_qsm(phase_config):
+    """fQSM is reconstructed in the native space and resampled; EPI-QSM averages it."""
+    phase_config.workflow.fqsm = True
+    phase_config.workflow.epi_qsm = True
+    phase_config.workflow.dummy_scans = 2
+    _set_metadata(MagneticFieldStrength=3)
+    run_wf = init_single_run_wf(_bold_file())
+
+    qsm_series = run_wf.get_node('qsm_series')
+    assert qsm_series.inputs.magnitude == [_bold_file()]
+    assert qsm_series.inputs.field_strength == 3.0
+    assert qsm_series.inputs.two_pass is True
+    assert qsm_series.inputs.slice_encoding_direction == 'k'
+    assert qsm_series.inputs.phase[0].endswith('_part-phase_bold.nii.gz')
+    assert qsm_series.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
+
+    for slug in ('func', 'T1w', 'MNI152NLin6Asym_res_2'):
+        ds_fqsm = run_wf.get_node(f'ds_fQSM_{slug}')
+        assert ds_fqsm.inputs.suffix == 'Chimap'
+        assert ds_fqsm.inputs.desc == 'fQSM'
+        assert set(ds_fqsm.inputs.dismiss_entities) == {'echo', 'part'}
+        assert ds_fqsm.inputs.meta_dict['Units'] == 'ppm'
+        assert ds_fqsm.inputs.meta_dict['MagneticFieldStrength'] == 3.0
+        sources = ds_fqsm.inputs.meta_dict['Sources']
+        assert any('part-mag_bold' in source for source in sources)
+        assert any('part-phase_bold' in source for source in sources)
+
+        qsm_mean = run_wf.get_node(f'qsm_mean_{slug}')
+        assert qsm_mean.inputs.skip_vols == 2
+        ds_epi = run_wf.get_node(f'ds_EPIQSM_{slug}')
+        assert [node.name for node in run_wf._graph.predecessors(ds_epi)] == [qsm_mean.name]
+        # Averaged where the volume masks, resampled alike, contain each voxel
+        masks_wf = run_wf.get_node(f'fQSMmasks_{slug}_wf')
+        edge = run_wf._graph.get_edge_data(masks_wf, qsm_mean)
+        assert ('outputnode.bold', 'mask_file') in edge['connect']
+        edge = run_wf._graph.get_edge_data(qsm_series, masks_wf)
+        assert ('volume_masks', 'inputnode.bold_minimal') in edge['connect']
+        assert ds_epi.inputs.suffix == 'Chimap'
+        assert not isinstance(ds_epi.inputs.desc, str)
+        assert 'RepetitionTime' not in ds_epi.inputs.meta_dict
+        assert 'Temporal mean' in ds_epi.inputs.meta_dict['Description']
+
+    # Resampled from the native space in one step, as an intensity would not be
+    assert _resample(run_wf, 'fQSM_T1w_wf').inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
+    assert run_wf.get_node('fQSM_carpet_wf') is not None
+    assert 'kiersnowski2025' in run_wf.__desc__
+    assert 'karsa2020' in run_wf.__desc__
+
+
+def test_init_single_run_wf_epi_qsm_only(phase_config):
+    """With --epi-qsm alone, the susceptibility series is computed but not written."""
+    phase_config.workflow.epi_qsm = True
+    phase_config.workflow.qsm_one_pass = True
+    _set_metadata(MagneticFieldStrength=7, SliceEncodingDirection='j-')
+    run_wf = init_single_run_wf(_bold_file())
+
+    qsm_series = run_wf.get_node('qsm_series')
+    assert qsm_series.inputs.two_pass is False
+    assert qsm_series.inputs.slice_encoding_direction == 'j-'
+    assert run_wf.get_node('ds_EPIQSM_T1w') is not None
+    assert not [name for name in run_wf.list_node_names() if name.startswith('ds_fQSM')]
+    assert run_wf.get_node('fQSM_carpet_wf') is None
+    assert 'karsa2020' not in run_wf.__desc__
+
+
+def test_init_single_run_wf_qsm_slice_direction(phase_config):
+    """Without SliceEncodingDirection, 2D V-SHARP assumes the third axis, with a warning."""
+    phase_config.workflow.fqsm = True
+    phase_config.workflow.err_on_warn = True
+    _set_metadata(MagneticFieldStrength=3)
+    with pytest.raises(RuntimeError, match='lack SliceEncodingDirection'):
+        init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_qsm_needs_field_strength(phase_config):
+    phase_config.workflow.fqsm = True
+    with pytest.raises(ValueError, match='MagneticFieldStrength'):
+        init_single_run_wf(_bold_file())
+
+
+def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
+    """Only the first echo's workflow reconstructs QSM, from every echo of the run."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw')
+    for sidecar in func_dir.glob('*_part-mag_bold.json'):
+        metadata = {**json.loads(sidecar.read_text()), 'MagneticFieldStrength': 3}
+        sidecar.write_text(json.dumps(metadata))
+
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+    phase_config.workflow.fqsm = True
+
+    run_wf = init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
+    qsm_series = run_wf.get_node('qsm_series')
+    assert qsm_series.inputs.magnitude == [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (1, 2, 3)
+    ]
+    assert qsm_series.inputs.echo_times == pytest.approx([0.015, 0.03, 0.045])
+    assert qsm_series.inputs.phase == [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-phase_bold.nii.gz')
+        for echo in (1, 2, 3)
+    ]
+    assert '3 echoes' in run_wf.__desc__
+
+    run_wf = init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz'))
+    assert run_wf.get_node('qsm_series') is None
+    assert not [name for name in run_wf.list_node_names() if 'QSM' in name]
 
 
 def test_init_single_run_wf_output_spaces(phase_config):

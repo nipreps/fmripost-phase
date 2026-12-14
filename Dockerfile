@@ -108,6 +108,23 @@ RUN curl -fsSL --retry 5 -o /tmp/laynii.zip \
     && chmod +x /opt/laynii/LN2_PHASE_JOLT /opt/laynii/LN2_PHASE_LAPLACIAN \
     && rm -rf /tmp/laynii /tmp/laynii.zip
 
+# QSMxT (QSM field mapping, background field removal, and dipole inversion), a static
+# (musl) build, so it does not depend on the base image's glibc
+FROM downloader AS qsmxt
+ARG QSMXT_VERSION=13.2.0
+ARG QSMXT_SHA256=e8f80672bc3e3b4c19d7435cc77f644fa486510fb06f1a20b2f4fa314efc29b7
+RUN mkdir -p /opt/qsmxt /tmp/qsmxt \
+    && curl -fsSL --retry 5 -o /tmp/qsmxt.tar.gz \
+         "https://github.com/QSMxT/QSMxT/releases/download/v${QSMXT_VERSION}/qsmxt-v${QSMXT_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    && echo "${QSMXT_SHA256}  /tmp/qsmxt.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/qsmxt.tar.gz -C /tmp/qsmxt \
+    # Keep only qsmxt itself (the archive also ships dcm2niix), and its license
+    && cp /tmp/qsmxt/qsmxt /opt/qsmxt/ \
+    && curl -fsSL --retry 5 -o /opt/qsmxt/LICENSE \
+         "https://raw.githubusercontent.com/QSMxT/QSMxT/v${QSMXT_VERSION}/LICENSE" \
+    && rm -rf /tmp/qsmxt /tmp/qsmxt.tar.gz \
+    && /opt/qsmxt/qsmxt --version
+
 # svht_denoise (thermal denoising), built from source with the system zlib
 FROM ${BASE_IMAGE} AS svht
 # 0.1.20261001
@@ -191,10 +208,11 @@ COPY --from=afni /opt/afni-latest /opt/afni-latest
 COPY --from=romeo /opt/romeo /opt/romeo
 COPY --from=laynii /opt/laynii /opt/laynii
 COPY --from=svht /opt/svht_denoise /opt/svht_denoise
+COPY --from=qsmxt /opt/qsmxt /opt/qsmxt
 
-# ROMEO, LayNii, and svht_denoise config
+# ROMEO, LayNii, svht_denoise, and QSMxT config
 # /opt/romeo/bin also holds the Julia runtime that ROMEO was compiled with
-ENV PATH="/opt/romeo/bin:/opt/laynii:/opt/svht_denoise:$PATH"
+ENV PATH="/opt/romeo/bin:/opt/laynii:/opt/svht_denoise:/opt/qsmxt:$PATH"
 
 # AFNI config
 ENV PATH="/opt/afni-latest:$PATH" \

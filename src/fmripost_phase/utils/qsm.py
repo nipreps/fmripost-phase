@@ -20,8 +20,10 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Background field removal for quantitative susceptibility mapping (QSM).
+"""Utilities for quantitative susceptibility mapping (QSM) of EPI data.
 
+Background field removal
+------------------------
 V-SHARP (Wu et al., 2012) removes the background field, the part of the field map caused
 by sources outside the brain mask, using the spherical mean value (SMV) property of
 harmonic functions: inside the mask the background field is harmonic, so it equals its
@@ -33,9 +35,19 @@ slice but changes from slice to slice, such as the phase offsets between slices 
 interleaved or multiband acquisition. It does not remove the through-plane component of the
 background field, so it is followed by a 3D method: 3D V-SHARP (Wei et al., 2017;
 Lancione et al., 2021) or projection onto dipole fields (Kiersnowski et al., 2025).
+
+Masking
+-------
+Kiersnowski et al. (2025) refine the brain mask after background field removal with two
+thresholds: the inverse of the field's noise map at its mean, and the magnitude of the
+local field gradient (MFLG), which removes regions with steep fields near air-tissue
+interfaces that cause streaking. The dipole inversion is then run with this mask, and
+again with the mask with its holes filled, to fill the holes (two-pass masking;
+Karsa et al., 2020).
 """
 
 import numpy as np
+from scipy import ndimage
 
 #: Below this fraction of a kernel inside the mask, a voxel is outside the eroded mask.
 _INSIDE = 0.999
@@ -233,3 +245,287 @@ def vsharp(
         local_field = local_field[..., 0]
 
     return local_field, out_mask[crop]
+
+
+def b0_direction(affine):
+    """Return the direction of B0 in the voxel axes of an image.
+
+    B0 is along the scanner's z axis. The NIfTI affine maps voxel axes to scanner
+    (RAS+) coordinates, so B0 in voxel axes is the z axis through the inverse of the
+    affine's rotation. For an oblique acquisition, B0 is not along any voxel axis.
+
+    Examples
+    --------
+    >>> b0_direction(np.diag([2.0, 2.0, 3.0, 1.0])).tolist()
+    [0.0, 0.0, 1.0]
+    >>> tilted = np.eye(4)
+    >>> tilted[1:3, 1:3] = [[np.cos(0.3), -np.sin(0.3)], [np.sin(0.3), np.cos(0.3)]]
+    >>> np.round(b0_direction(tilted), 3).tolist()
+    [0.0, 0.296, 0.955]
+    """
+    linear = np.asarray(affine, dtype=float)[:3, :3]
+    rotation = linear / np.linalg.norm(linear, axis=0)
+    direction = np.linalg.solve(rotation, [0.0, 0.0, 1.0])
+    return direction / np.linalg.norm(direction)
+
+
+def evenly_spaced(echo_times, rtol=1e-3):
+    """Whether there are several echo times, evenly spaced, as the complex fit needs.
+
+    Examples
+    --------
+    >>> evenly_spaced([0.015, 0.035, 0.055])
+    True
+    >>> evenly_spaced([0.015, 0.035, 0.065])
+    False
+    >>> evenly_spaced([0.015])
+    False
+    """
+    spacing = np.diff(np.asarray(echo_times, dtype=float))
+    return spacing.size > 0 and bool(np.allclose(spacing, spacing[0], rtol=rtol))
+
+
+def noise_mask(noise, mask):
+    """Keep the voxels of a mask whose inverse noise is at least its mean.
+
+    The mean is over the whole field of view, as the noise map covers it (Kiersnowski
+    et al., 2025, threshold "the inverse noise map at its mean"). The air and the regions
+    of signal dropout, where the noise is high, lower the mean, so the threshold removes
+    the noisiest voxels of the brain, not half of them.
+
+    Parameters
+    ----------
+    noise : :obj:`numpy.ndarray`
+        Noise map over the field of view (e.g., the standard deviation of the field).
+        Voxels with a zero, negative or non-finite noise have an inverse noise of zero.
+    mask : :obj:`numpy.ndarray`
+        Brain mask.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The voxels of ``mask`` with a low enough noise.
+    """
+    mask = np.asarray(mask) > 0
+    noise = np.asarray(noise, dtype=float)
+    valid = np.isfinite(noise) & (noise > 0)
+    inverse = np.zeros(noise.shape)
+    inverse[valid] = 1 / noise[valid]
+    return mask & valid & (inverse >= inverse.mean())
+
+
+def mflg_mask(local_field, mask, voxel_size, lam=13.0):
+    """Remove the voxels with a steep local field, by the magnitude of its gradient (MFLG).
+
+    The threshold is the geometric mean of the MFLG within the mask plus ``lam`` times its
+    standard deviation (Kiersnowski et al., 2025, Eqs. 2 and 3).
+
+    Parameters
+    ----------
+    local_field : :obj:`numpy.ndarray`
+        Local field map, after background field removal.
+    mask : :obj:`numpy.ndarray`
+        Mask of the local field.
+    voxel_size : sequence of :obj:`float`
+        Voxel size, in mm.
+    lam : :obj:`float`
+        Number of standard deviations above the geometric mean to threshold at.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The voxels of ``mask`` whose MFLG is at most the threshold.
+    """
+    mask = np.asarray(mask) > 0
+    gradients = np.gradient(np.where(mask, local_field, 0), *voxel_size)
+    mflg = np.sqrt(sum(g**2 for g in gradients))
+    values = mflg[mask]
+    positive = values[values > 0]
+    if positive.size == 0:
+        return mask
+
+    threshold = np.exp(np.log(positive).mean()) + lam * values.std()
+    return mask & (mflg <= threshold)
+
+
+def two_pass_masks(field_mask, noise=None, local_field=None, voxel_size=None, lam=13.0):
+    """Masks of the two-pass dipole inversion of Kiersnowski et al. (2025).
+
+    Parameters
+    ----------
+    field_mask : :obj:`numpy.ndarray`
+        Mask of the local field, after background field removal.
+    noise : :obj:`numpy.ndarray` or None
+        Noise map, thresholded with :func:`noise_mask`, if given.
+    local_field : :obj:`numpy.ndarray` or None
+        Local field, thresholded with :func:`mflg_mask`, if given (with ``voxel_size``).
+    voxel_size : sequence of :obj:`float` or None
+        Voxel size, in mm.
+    lam : :obj:`float`
+        Threshold of the MFLG, in standard deviations.
+
+    Returns
+    -------
+    tight : :obj:`numpy.ndarray`
+        The mask of the main inversion: ``field_mask`` less the noisy and steep voxels.
+    filled : :obj:`numpy.ndarray`
+        ``tight`` with its holes filled (within ``field_mask``), the mask of the inversion
+        whose values fill the holes.
+    """
+    tight = np.asarray(field_mask) > 0
+    if noise is not None:
+        tight = tight & noise_mask(noise, tight)
+
+    if local_field is not None:
+        tight = tight & mflg_mask(local_field, tight, voxel_size, lam=lam)
+
+    filled = ndimage.binary_fill_holes(tight) & (np.asarray(field_mask) > 0)
+    return tight, filled
+
+
+def run_mask(mean_magnitude, affine, erode=1):
+    """Brain mask of a run in its native space, from its temporal mean magnitude.
+
+    The mask is computed with Nilearn's :func:`~nilearn.masking.compute_epi_mask`
+    (a histogram-based lower cutoff, then morphological opening and the largest
+    connected component), and eroded by ``erode`` voxels, as Kiersnowski et al. (2025)
+    erode their brain masks to improve background field removal.
+    """
+    import nibabel as nb
+    from nilearn.masking import compute_epi_mask
+
+    mask = compute_epi_mask(nb.Nifti1Image(np.asarray(mean_magnitude, dtype=np.float32), affine))
+    mask = np.asanyarray(mask.dataobj) > 0
+    if erode:
+        mask = ndimage.binary_erosion(mask, iterations=erode)
+
+    return mask
+
+
+def temporal_mean(series, skip_vols=0, min_fraction=0.5, masks=None):
+    """Average a QSM series over its steady-state volumes, where each voxel is defined.
+
+    A voxel is defined in a volume where it is within that volume's mask: ``masks`` (a
+    series of the same shape, defined where above 0.5, as after interpolation), or the
+    nonzero voxels without it. Each voxel is averaged over the volumes it is defined in,
+    and is zero if it is defined in fewer than ``min_fraction`` of the volumes.
+
+    Examples
+    --------
+    >>> series = np.array([[[[1.0, 3.0, 0.0, 5.0]]], [[[0.0, 0.0, 0.0, 2.0]]]])
+    >>> temporal_mean(series, skip_vols=1).ravel().tolist()
+    [4.0, 0.0]
+    >>> masks = np.array([[[[1.0, 0.9, 0.2, 1.0]]], [[[1.0, 1.0, 1.0, 1.0]]]])
+    >>> temporal_mean(series, skip_vols=1, masks=masks).ravel().tolist()
+    [4.0, 0.6666666666666666]
+    """
+    series = np.asarray(series, dtype=float)[..., skip_vols:]
+    if series.shape[-1] == 0:
+        raise ValueError('There are no steady-state volumes to average.')
+
+    if masks is None:
+        defined = series != 0
+    else:
+        masks = np.asarray(masks, dtype=float)[..., skip_vols:]
+        if masks.shape != series.shape:
+            raise ValueError(
+                f'The masks ({masks.shape}) do not match the series ({series.shape}).'
+            )
+
+        defined = masks > 0.5
+
+    count = defined.sum(axis=-1)
+    mean = np.zeros(series.shape[:-1])
+    # A voxel in no volume's mask stays zero, even with min_fraction=0
+    enough = (count > 0) & (count >= min_fraction * series.shape[-1])
+    total = np.where(defined, series, 0).sum(axis=-1)
+    mean[enough] = total[enough] / count[enough]
+    return mean
+
+
+def phase_to_radians(phase):
+    """Convert raw phase data to radians with a fixed scale, the same for every echo.
+
+    The phase of every echo must be converted alike, or the phase offsets between echoes
+    change, and the fit of the phase over the echo times with them. So the scale comes
+    from the units of the data, not from their range:
+
+    - data within [-pi, pi] or [0, 2 pi] are already in radians;
+    - integer-valued data within [-4096, 4095] or [0, 4095] are the 12-bit encoding of
+      [-pi, pi) (Siemens), scaled by pi / 4096.
+
+    The phase only enters as an angle, so an offset of 2 pi does not matter.
+
+    Raises
+    ------
+    ValueError
+        For data in any other range, whose units cannot be told.
+
+    Examples
+    --------
+    >>> phase_to_radians(np.array([-4096, 0, 2048])).tolist()
+    [-3.141592653589793, 0.0, 1.5707963267948966]
+    >>> phase_to_radians(np.array([0.5, 6.0])).tolist()
+    [0.5, 6.0]
+    """
+    phase = np.asarray(phase, dtype=float)
+    finite = phase[np.isfinite(phase)]
+    if finite.size == 0:
+        raise ValueError('The phase data have no finite values.')
+
+    low, high = finite.min(), finite.max()
+    tolerance = 1e-3
+    if (low >= -np.pi - tolerance and high <= np.pi + tolerance) or (
+        low >= -tolerance and high <= 2 * np.pi + tolerance
+    ):
+        return phase
+
+    if low >= -4096 and high <= 4095 and np.all(finite == np.round(finite)):
+        return phase * (np.pi / 4096)
+
+    raise ValueError(
+        f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: '
+        'they must be in radians, or integers in [-4096, 4095].'
+    )
+
+
+def _voxel_map(matrix, affine):
+    """A world-space affine mapping, as a mapping of voxel indices on the grid ``affine``."""
+    affine = np.asarray(affine, dtype=float)
+    return np.linalg.inv(affine) @ np.asarray(matrix, dtype=float) @ affine
+
+
+def to_reference(volume, matrix, affine, order=1):
+    """Resample a volume of a series into the reference position of the series.
+
+    ``matrix`` is the volume's head-motion transform, as *nitransforms* reads fMRIPrep's:
+    it maps a point of the reference to the same point in the volume (both in the
+    scanner's coordinates), and the volume and reference share the grid ``affine``.
+    """
+    voxels = _voxel_map(matrix, affine)
+    return ndimage.affine_transform(
+        np.asarray(volume, dtype=float),
+        voxels[:3, :3],
+        offset=voxels[:3, 3],
+        order=order,
+        mode='constant',
+        cval=0.0,
+    )
+
+
+def to_volume(mask, matrix, affine):
+    """Move a mask from the reference position of a series to one of its volumes.
+
+    The inverse of :func:`to_reference`, with nearest-neighbor interpolation, so that the
+    mask follows the head in the raw (not motion-corrected) volume.
+    """
+    voxels = np.linalg.inv(_voxel_map(matrix, affine))
+    moved = ndimage.affine_transform(
+        np.asarray(mask, dtype=float),
+        voxels[:3, :3],
+        offset=voxels[:3, 3],
+        order=0,
+        mode='constant',
+        cval=0.0,
+    )
+    return moved > 0.5

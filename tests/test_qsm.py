@@ -1,12 +1,25 @@
-"""Tests for V-SHARP background field removal (fmripost_phase.utils.qsm, interfaces.qsm)."""
+"""Tests for QSM of EPI data (fmripost_phase.utils.qsm, fmripost_phase.interfaces.qsm)."""
+
+import shutil
 
 import nibabel as nb
 import numpy as np
 import pytest
 from traits.api import TraitError
 
-from fmripost_phase.interfaces.qsm import VSHARP
-from fmripost_phase.utils.qsm import default_radii, smv_kernel, vsharp
+from fmripost_phase.interfaces.qsm import VSHARP, QSMSeries, QSMTemporalMean
+from fmripost_phase.utils.qsm import (
+    default_radii,
+    mflg_mask,
+    noise_mask,
+    phase_to_radians,
+    smv_kernel,
+    temporal_mean,
+    to_reference,
+    to_volume,
+    two_pass_masks,
+    vsharp,
+)
 
 SHAPE = (40, 40, 24)
 VOXEL_SIZE = (2.0, 2.0, 2.0)
@@ -186,3 +199,251 @@ def test_vsharp_interface(tmp_path):
     out_mask = np.asanyarray(nb.load(result.outputs.out_mask).dataobj) > 0
     assert out_mask.any()
     assert np.abs(local_img.get_fdata()[out_mask]).max() < 1e-4
+
+
+def test_noise_and_mflg_masks():
+    """The noise mask drops noisy voxels, and the MFLG mask drops a steep field."""
+    mask = _ellipsoid_mask()
+    rng = np.random.default_rng(4)
+    # Noisy air around a brain whose noise varies a little, with one dropout region
+    noise = np.where(mask, rng.uniform(0.9, 1.1, SHAPE), 50.0)
+    noise[18:22, 18:22, 10:14] = 20.0
+    kept = noise_mask(noise, mask)
+    assert not kept[20, 20, 12]
+    # The threshold is the mean over the field of view, so the rest of the brain stays
+    assert kept[mask].mean() > 0.95
+
+    field = rng.normal(0, 0.01, SHAPE)  # a smooth local field, ...
+    field[10, 20, 12] = 50.0  # ... and a spike: a steep local field
+    kept = mflg_mask(field, mask, VOXEL_SIZE)
+    assert not kept[11, 20, 12]
+    assert kept[30, 20, 12]
+    assert not (kept & ~mask).any()
+
+
+def test_two_pass_masks():
+    """The filled mask is the tight mask with its holes filled, within the field mask."""
+    mask = _ellipsoid_mask()
+    noise = np.where(mask, 1.0, 50.0)
+    noise[18:22, 18:22, 10:14] = 100.0  # a noisy hole inside the brain
+    tight, filled = two_pass_masks(mask, noise=noise)
+    assert not tight[20, 20, 12]
+    assert filled[20, 20, 12]
+    assert not (filled & ~mask).any()
+    assert not (tight & ~filled).any()
+
+
+def _qsm_phantom(n_echoes, n_vols, rng):
+    """A phantom series: two spheres of susceptibility with a background field."""
+    shape = (48, 48, 32)
+    voxel = 2.5
+    x, y, z = _coordinates(shape, (voxel,) * 3)
+    brain = (x / 50) ** 2 + (y / 55) ** 2 + (z / 35) ** 2 <= 1
+    sphere = (x - 10) ** 2 + y**2 + z**2 <= 9**2
+    chi = np.where(sphere, 0.1, 0.0)
+    chi[(x + 15) ** 2 + (y - 10) ** 2 + z**2 <= 7**2] = -0.05
+
+    # Field of the susceptibility (ppm), with B0 along z, computed on a padded grid
+    padded = np.zeros([2 * n for n in shape])
+    padded[: shape[0], : shape[1], : shape[2]] = chi
+    k = np.meshgrid(*[np.fft.fftfreq(2 * n, voxel) for n in shape], indexing='ij')
+    k2 = sum(ki**2 for ki in k)
+    k2[0, 0, 0] = 1
+    kernel = 1 / 3 - k[2] ** 2 / k2
+    kernel[0, 0, 0] = 0
+    local = np.fft.ifftn(kernel * np.fft.fftn(padded)).real[: shape[0], : shape[1], : shape[2]]
+    total = local + 0.5 * (x**2 - y**2) / 50**2 + 0.2 * z / 35
+
+    echo_times = [0.015 + 0.02 * i for i in range(n_echoes)]
+    magnitude, phase = [], []
+    for te in echo_times:
+        signal = np.where(brain, 1000.0, 10.0) * np.exp(-te / 0.05)
+        angle = 2 * np.pi * 42.577e6 * 3.0 * total * 1e-6 * te + 0.3
+        mag_vols, phase_vols = [], []
+        for _ in range(n_vols):
+            noisy = (
+                signal * np.exp(1j * angle)
+                + rng.normal(0, 5, shape)
+                + 1j * rng.normal(0, 5, shape)
+            )
+            mag_vols.append(np.abs(noisy))
+            phase_vols.append(np.angle(noisy))
+
+        magnitude.append(np.stack(mag_vols, axis=-1))
+        phase.append(np.stack(phase_vols, axis=-1))
+
+    return magnitude, phase, echo_times, chi, sphere, brain, voxel
+
+
+def _write_identity_hmc(path, img, n_vols):
+    import nitransforms as nt
+
+    xfm = nt.linear.LinearTransformsMapping([np.eye(4)] * n_vols, reference=img)
+    xfm.to_filename(path, fmt='itk')
+    return str(path)
+
+
+@pytest.mark.skipif(shutil.which('qsmxt') is None, reason='qsmxt is not installed')
+@pytest.mark.parametrize(('n_echoes', 'two_pass'), [(3, True), (1, False)])
+def test_qsm_series(tmp_path, n_echoes, two_pass):
+    """The susceptibility of a phantom is recovered in every volume, with QSMxT.
+
+    The multi-echo phase is in radians, with a given mask; the single-echo phase is coded
+    as 12-bit integers, with a mask from the data and (identity) head-motion transforms.
+    """
+    rng = np.random.default_rng(3)
+    magnitude, phase, echo_times, chi, sphere, brain, voxel = _qsm_phantom(n_echoes, 2, rng)
+    affine = np.diag([voxel, voxel, voxel, 1.0])
+    mag_files, phase_files = [], []
+    for i_echo in range(n_echoes):
+        mag_files.append(str(tmp_path / f'mag{i_echo}.nii.gz'))
+        phase_files.append(str(tmp_path / f'phase{i_echo}.nii.gz'))
+        nb.Nifti1Image(magnitude[i_echo].astype(np.float32), affine).to_filename(mag_files[-1])
+        echo_phase = phase[i_echo]
+        if n_echoes == 1:
+            echo_phase = np.clip(np.round(echo_phase / np.pi * 4096), -4096, 4095)
+
+        nb.Nifti1Image(echo_phase.astype(np.float32), affine).to_filename(phase_files[-1])
+
+    kwargs = {}
+    if n_echoes > 1:
+        nb.Nifti1Image(brain.astype(np.uint8), affine).to_filename(tmp_path / 'mask.nii.gz')
+        kwargs['mask_file'] = str(tmp_path / 'mask.nii.gz')
+    else:
+        img = nb.load(mag_files[0])
+        kwargs['hmc_xfm'] = _write_identity_hmc(tmp_path / 'hmc.txt', img, 2)
+
+    result = QSMSeries(
+        magnitude=mag_files,
+        phase=phase_files,
+        echo_times=echo_times,
+        field_strength=3.0,
+        max_radius=10.0,
+        two_pass=two_pass,
+        **kwargs,
+    ).run(cwd=tmp_path)
+
+    qsm = nb.load(result.outputs.out_file).get_fdata()
+    masks = nb.load(result.outputs.volume_masks).get_fdata() > 0
+    assert qsm.shape == (*chi.shape, 2)
+    assert masks.shape == qsm.shape
+    assert not (qsm[~masks]).any()
+    start = nb.load(result.outputs.mask_file).get_fdata() > 0
+    assert not (start & ~brain).any()
+    for i_vol in range(2):
+        volume = qsm[..., i_vol]
+        defined = masks[..., i_vol]
+        assert not (defined & ~start).any()
+        # Most of the mask is kept, and the sphere stands out from the tissue around it
+        assert defined[start].mean() > 0.5
+        assert (defined & sphere).sum() > 0.5 * sphere.sum()
+        assert volume[defined & sphere].mean() > 0.05
+        assert np.corrcoef(volume[defined], chi[defined])[0, 1] > 0.6
+
+
+def test_qsm_series_checks_echoes(tmp_path):
+    img = nb.Nifti1Image(np.zeros((4, 4, 4, 2), dtype=np.float32), np.eye(4))
+    img.to_filename(tmp_path / 'a.nii.gz')
+    with pytest.raises(ValueError, match='one of each per echo'):
+        QSMSeries(
+            magnitude=[str(tmp_path / 'a.nii.gz')] * 2,
+            phase=[str(tmp_path / 'a.nii.gz')],
+            echo_times=[0.01, 0.02],
+            field_strength=3.0,
+        ).run(cwd=tmp_path)
+
+
+def test_qsm_series_checks_grids(tmp_path):
+    """Echoes on different grids, or transforms for other volumes, are refused."""
+    data = np.zeros((4, 4, 4, 2), dtype=np.float32)
+    nb.Nifti1Image(data, np.eye(4)).to_filename(tmp_path / 'a.nii.gz')
+    nb.Nifti1Image(data, np.diag([2.0, 1.0, 1.0, 1.0])).to_filename(tmp_path / 'b.nii.gz')
+    with pytest.raises(ValueError, match='same shape and affine'):
+        QSMSeries(
+            magnitude=[str(tmp_path / 'a.nii.gz'), str(tmp_path / 'b.nii.gz')],
+            phase=[str(tmp_path / 'a.nii.gz')] * 2,
+            echo_times=[0.01, 0.02],
+            field_strength=3.0,
+        ).run(cwd=tmp_path)
+
+    hmc = _write_identity_hmc(tmp_path / 'hmc.txt', nb.load(tmp_path / 'a.nii.gz'), 3)
+    with pytest.raises(ValueError, match='3 head-motion transforms, for 2 volumes'):
+        QSMSeries(
+            magnitude=[str(tmp_path / 'a.nii.gz')],
+            phase=[str(tmp_path / 'a.nii.gz')],
+            echo_times=[0.01],
+            field_strength=3.0,
+            hmc_xfm=hmc,
+        ).run(cwd=tmp_path)
+
+
+def test_phase_to_radians():
+    """Every echo gets the same fixed scale, whatever range its values span."""
+    assert phase_to_radians(np.array([-100.0, 100.0])).tolist() == pytest.approx(
+        [-100 * np.pi / 4096, 100 * np.pi / 4096]
+    )
+    assert phase_to_radians(np.array([-3.0, 3.0])).tolist() == [-3.0, 3.0]
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        phase_to_radians(np.array([0.5, 10.5]))
+
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        phase_to_radians(np.array([0, 8191]))
+
+    with pytest.raises(ValueError, match='no finite values'):
+        phase_to_radians(np.array([np.nan]))
+
+
+def test_mask_follows_head_motion():
+    """A mask moves to where the head is in a volume, and back to the reference."""
+    affine = np.diag([2.0, 2.0, 2.0, 1.0])
+    affine[:3, 3] = [-10, 5, 3]
+    mask = np.zeros((20, 20, 20), dtype=bool)
+    mask[8:12, 8:12, 8:12] = True
+    # The head moved 4 mm along x in the volume: a point of the reference is 4 mm
+    # further along x there
+    matrix = np.eye(4)
+    matrix[0, 3] = 4.0
+    moved = to_volume(mask, matrix, affine)
+    assert np.array_equal(np.argwhere(moved), np.argwhere(mask) + [2, 0, 0])
+    back = to_reference(moved.astype(float), matrix, affine, order=0) > 0.5
+    assert np.array_equal(back, mask)
+
+
+def test_temporal_mean_masks():
+    series = np.ones((2, 2, 2, 3))
+    with pytest.raises(ValueError, match='do not match'):
+        temporal_mean(series, masks=np.ones((2, 2, 2, 2)))
+
+    # Voxels outside every mask stay zero, whatever the fraction required
+    masks = np.zeros_like(series)
+    masks[0, 0, 0] = [1.0, 0.0, 0.0]
+    mean = temporal_mean(series, masks=masks, min_fraction=0.0)
+    assert np.isfinite(mean).all()
+    assert mean[0, 0, 0] == 1.0
+    assert not mean[1, 1, 1]
+
+
+def test_qsm_temporal_mean(tmp_path):
+    series = np.zeros((3, 3, 3, 4), dtype=np.float32)
+    series[1, 1, 1] = [9.0, 1.0, 3.0, 0.0]
+    series[0, 0, 0] = [0.0, 0.0, 0.0, 2.0]
+    nb.Nifti1Image(series, np.eye(4)).to_filename(tmp_path / 'qsm.nii.gz')
+    result = QSMTemporalMean(in_file=str(tmp_path / 'qsm.nii.gz'), skip_vols=1).run(cwd=tmp_path)
+    mean = nb.load(result.outputs.out_file)
+    assert mean.shape == (3, 3, 3)
+    assert mean.get_fdata()[1, 1, 1] == pytest.approx(2.0)
+    assert mean.get_fdata()[0, 0, 0] == 0
+
+    # With masks, voxels at the mask's edge are averaged only where they were inside it
+    masks = np.zeros_like(series)
+    masks[1, 1, 1] = [1.0, 1.0, 0.4, 0.9]
+    masks[0, 0, 0] = [1.0, 1.0, 1.0, 1.0]
+    nb.Nifti1Image(masks, np.eye(4)).to_filename(tmp_path / 'masks.nii.gz')
+    result = QSMTemporalMean(
+        in_file=str(tmp_path / 'qsm.nii.gz'),
+        mask_file=str(tmp_path / 'masks.nii.gz'),
+        skip_vols=1,
+    ).run(cwd=tmp_path)
+    mean = nb.load(result.outputs.out_file).get_fdata()
+    assert mean[1, 1, 1] == pytest.approx(0.5)
+    assert mean[0, 0, 0] == pytest.approx(2 / 3)

@@ -75,6 +75,18 @@ def test_delta_phase(tmp_path):
         _parse(tmp_path, '--delta-phase-reference', 'mean')
 
 
+def test_qsm_options(tmp_path):
+    """fQSM and EPI-QSM are opt-in, with two-pass masking unless --qsm-one-pass."""
+    opts = _parse(tmp_path)
+    assert opts.fqsm is False
+    assert opts.epi_qsm is False
+    assert opts.qsm_one_pass is False
+    opts = _parse(tmp_path, '--fqsm', '--epi-qsm', '--qsm-one-pass')
+    assert opts.fqsm is True
+    assert opts.epi_qsm is True
+    assert opts.qsm_one_pass is True
+
+
 def test_unwrap(tmp_path):
     """--unwrap is accepted; building the workflow refuses it (not implemented yet)."""
     assert _parse(tmp_path).unwrap_phase is False

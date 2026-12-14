@@ -138,3 +138,443 @@ class VSHARP(SimpleInterface):
         mask_out.header.set_slope_inter(1, 0)
         mask_out.to_filename(self._results['out_mask'])
         return runtime
+
+
+def _write(data, affine, path, dtype=np.float32):
+    """Write ``data`` as a NIfTI image, unscaled, and return its path as a string."""
+    img = nb.Nifti1Image(np.asarray(data, dtype=dtype), affine)
+    img.set_data_dtype(dtype)
+    img.header.set_slope_inter(1, 0)
+    img.to_filename(path)
+    return str(path)
+
+
+def _run_qsmxt(args, n_threads, cwd):
+    """Run one ``qsmxt`` subcommand, and raise its error output if it fails."""
+    import shutil
+    import subprocess
+
+    qsmxt = shutil.which('qsmxt')
+    if qsmxt is None:
+        raise RuntimeError('qsmxt (https://github.com/QSMxT/QSMxT) is not on the PATH.')
+
+    env = {**os.environ, 'RAYON_NUM_THREADS': str(n_threads), 'NO_COLOR': '1'}
+    result = subprocess.run(
+        [qsmxt, *[str(arg) for arg in args]],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env=env,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f'qsmxt {" ".join(str(arg) for arg in args[:2])} failed '
+            f'(exit code {result.returncode}):\n{result.stderr[-4000:]}'
+        )
+
+
+class _QSMSeriesInputSpec(BaseInterfaceInputSpec):
+    magnitude = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=1,
+        desc='Magnitude series of each echo, in the native space of the run',
+    )
+    phase = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=1,
+        desc=(
+            'Raw wrapped phase series of each echo, matching the magnitude, in radians or '
+            'as integers in [-4096, 4095]'
+        ),
+    )
+    echo_times = traits.List(
+        traits.Float,
+        mandatory=True,
+        minlen=1,
+        desc='Echo time of each echo, in seconds',
+    )
+    field_strength = traits.Float(mandatory=True, desc='Magnetic field strength, in tesla')
+    mask_file = File(
+        exists=True,
+        desc='Brain mask in the native space (default: from the temporal mean magnitude)',
+    )
+    hmc_xfm = File(
+        exists=True,
+        desc=(
+            "fMRIPrep's head-motion transforms (orig -> boldref), to move the brain mask "
+            'with the head in each volume'
+        ),
+    )
+    slice_encoding_direction = traits.Enum(
+        'k',
+        'k-',
+        'j',
+        'j-',
+        'i',
+        'i-',
+        usedefault=True,
+        desc='Slice-encoding direction (BIDS SliceEncodingDirection), for 2D V-SHARP',
+    )
+    max_radius = traits.Float(
+        20.0,
+        usedefault=True,
+        desc='Largest V-SHARP kernel radius, in mm',
+    )
+    mflg_lambda = traits.Float(
+        13.0,
+        usedefault=True,
+        desc='Threshold of the magnitude of the local field gradient, in standard deviations',
+    )
+    two_pass = traits.Bool(
+        True,
+        usedefault=True,
+        desc='Fill the holes of the inversion mask from a second inversion (two-pass masking)',
+    )
+    n_threads = traits.Int(1, usedefault=True, nohash=True, desc='Threads for qsmxt')
+
+
+class _QSMSeriesOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='Susceptibility series, in ppm')
+    mask_file = File(exists=True, desc='Brain mask the reconstruction started from')
+    volume_masks = File(
+        exists=True,
+        desc='Mask of the voxels defined in each volume of the susceptibility series',
+    )
+
+
+class QSMSeries(SimpleInterface):
+    """Reconstruct a susceptibility map from every volume of an EPI series.
+
+    Each volume is reconstructed on its own, in the native space of the run, following
+    Kiersnowski et al. (2025):
+
+    1. Field map, with *QSMxT* (``qsmxt fieldmap laplacian``): Laplacian unwrapping and,
+       with several evenly spaced echoes, MEDI's nonlinear fit of the complex data,
+       which also gives a noise map. With one echo, the field is the unwrapped phase
+       divided by the echo time, and the noise map is the inverse of the magnitude.
+    2. Background field removal: 2D V-SHARP in the slice planes, then 3D V-SHARP
+       (:func:`~fmripost_phase.utils.qsm.vsharp`), then projection onto dipole fields
+       with *QSMxT* (``qsmxt bgremove pdf``) for the remaining background field.
+    3. Masks: the brain mask, moved with the head in each volume (with ``hmc_xfm``), less
+       the voxels with a high noise or a steep local field.
+    4. Dipole inversion with *QSMxT*'s FANSI nonlinear total variation
+       (``qsmxt invert fansi``, alpha 2e-4), with unit weights. With two-pass masking, it
+       is run again with the mask's holes filled, and fills the holes of the first.
+
+    The susceptibility is in ppm, and is not referenced to any region.
+    """
+
+    input_spec = _QSMSeriesInputSpec
+    output_spec = _QSMSeriesOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.qsm import (
+            b0_direction,
+            default_radii,
+            evenly_spaced,
+            phase_to_radians,
+            run_mask,
+            to_reference,
+            to_volume,
+            two_pass_masks,
+            vsharp,
+        )
+
+        n_echoes = len(self.inputs.magnitude)
+        if len(self.inputs.phase) != n_echoes or len(self.inputs.echo_times) != n_echoes:
+            raise ValueError(
+                f'Got {n_echoes} magnitude series, {len(self.inputs.phase)} phase series '
+                f'and {len(self.inputs.echo_times)} echo times: there must be one of each '
+                'per echo.'
+            )
+
+        ref_img = nb.load(self.inputs.magnitude[0])
+        affine = ref_img.affine
+        # The echoes are fit voxel by voxel, so they must share a grid
+        for path in [*self.inputs.magnitude, *self.inputs.phase]:
+            img = nb.load(path)
+            if img.shape[:3] != ref_img.shape[:3] or not np.allclose(
+                img.affine,
+                affine,
+                atol=1e-3,
+            ):
+                raise ValueError(
+                    f'{path} is not on the grid of {self.inputs.magnitude[0]}: every echo '
+                    'of the magnitude and phase must have the same shape and affine.'
+                )
+
+        magnitude = np.stack(
+            [nb.load(f).get_fdata(dtype=np.float32) for f in self.inputs.magnitude],
+            axis=-1,
+        )
+        # Each echo with the same, fixed scale, so the phase offsets between echoes hold
+        phase = np.stack(
+            [
+                phase_to_radians(nb.load(f).get_fdata(dtype=np.float32)).astype(np.float32)
+                for f in self.inputs.phase
+            ],
+            axis=-1,
+        )
+        if magnitude.ndim != 5 or phase.shape != magnitude.shape:
+            raise ValueError(
+                f'The magnitude ({magnitude.shape[:-1]}) and phase ({phase.shape[:-1]}) '
+                'series must be 4D, with the same shape.'
+            )
+
+        n_vols = magnitude.shape[3]
+        motion = None
+        if isdefined(self.inputs.hmc_xfm):
+            import nitransforms as nt
+
+            motion = np.asarray(nt.linear.load(self.inputs.hmc_xfm).matrix).reshape(-1, 4, 4)
+            if len(motion) != n_vols:
+                raise ValueError(
+                    f'{self.inputs.hmc_xfm} has {len(motion)} head-motion transforms, '
+                    f'for {n_vols} volumes.'
+                )
+
+        if isdefined(self.inputs.mask_file):
+            mask = np.asanyarray(nb.load(self.inputs.mask_file).dataobj) > 0
+        elif motion is not None:
+            # From the motion-corrected mean, so the mask is not blurred by motion
+            mean = np.mean(
+                [
+                    to_reference(magnitude[:, :, :, i_vol, 0], motion[i_vol], affine)
+                    for i_vol in range(n_vols)
+                ],
+                axis=0,
+            )
+            mask = run_mask(mean, affine)
+        else:
+            mask = run_mask(magnitude[..., 0].mean(axis=3), affine)
+
+        self._results['mask_file'] = _write(
+            mask,
+            affine,
+            os.path.abspath('qsm_mask.nii.gz'),
+            dtype=np.uint8,
+        )
+
+        voxel_size = np.asarray(ref_img.header.get_zooms()[:3], dtype=float)
+        slice_axis = 'ijk'.index(self.inputs.slice_encoding_direction[0])
+        in_plane = [ax for ax in range(3) if ax != slice_axis]
+        radii_2d = default_radii(voxel_size[in_plane], max_radius=self.inputs.max_radius)
+        radii_3d = default_radii(voxel_size, max_radius=self.inputs.max_radius)
+        b0 = [f'{value:.6f}' for value in b0_direction(affine)]
+        tes = [f'{te:.6f}' for te in self.inputs.echo_times]
+        complex_fit = evenly_spaced(self.inputs.echo_times)
+        n_threads = self.inputs.n_threads
+
+        work = os.path.abspath('qsm_volumes')
+        os.makedirs(work, exist_ok=True)
+
+        def path(name):
+            return os.path.join(work, name)
+
+        # Unit weights for the inversion, as in Kiersnowski et al. (2025)
+        ones_file = _write(np.ones(mask.shape), affine, path('ones.nii'))
+        # The echo time the inversion converts the field to phase at: the echo spacing
+        # matches the complex fit's phase per echo spacing
+        fansi_te = 'spacing' if n_echoes > 1 else 'first'
+
+        chi = np.zeros(magnitude.shape[:4], dtype=np.float32)
+        defined = np.zeros(magnitude.shape[:4], dtype=np.uint8)
+        for i_vol in range(n_vols):
+            # The brain mask, where the head is in this volume
+            volume_mask = mask if motion is None else to_volume(mask, motion[i_vol], affine)
+            mask_file = _write(volume_mask, affine, path('mask.nii'), dtype=np.uint8)
+            magnitude_file = _write(magnitude[:, :, :, i_vol], affine, path('magnitude.nii'))
+            phase_file = _write(phase[:, :, :, i_vol], affine, path('phase.nii'))
+
+            # 1. Field map, in ppm
+            args = [
+                'fieldmap',
+                'laplacian',
+                phase_file,
+                '--mask',
+                mask_file,
+                '--output',
+                path('field.nii'),
+                '--magnitude',
+                magnitude_file,
+                '--tes',
+                *tes,
+                '--b0',
+                self.inputs.field_strength,
+                '--field-mask-output',
+                path('field_mask.nii'),
+            ]
+            if complex_fit:
+                args += [
+                    '--b0-estimation',
+                    'complex-fit',
+                    '--complex-fit-noise-output',
+                    path('noise.nii'),
+                ]
+
+            _run_qsmxt(args, n_threads, work)
+            field = nb.load(path('field.nii')).get_fdata()
+            field_mask = np.asanyarray(nb.load(path('field_mask.nii')).dataobj) > 0
+            field_mask &= volume_mask
+            if complex_fit:
+                noise = nb.load(path('noise.nii')).get_fdata()
+            else:
+                # Phase noise is inversely proportional to the magnitude
+                combined = np.sqrt((magnitude[:, :, :, i_vol] ** 2).sum(axis=-1))
+                with np.errstate(divide='ignore'):
+                    noise = np.where(combined > 0, 1 / combined, np.inf)
+
+            # 2. Background field removal: 2D V-SHARP, 3D V-SHARP, then PDF
+            local, local_mask = vsharp(
+                field,
+                field_mask,
+                voxel_size,
+                radii=radii_2d,
+                slice_axis=slice_axis,
+            )
+            local, local_mask = vsharp(local, local_mask, voxel_size, radii=radii_3d)
+            _run_qsmxt(
+                [
+                    'bgremove',
+                    'pdf',
+                    _write(local, affine, path('vsharp.nii')),
+                    '--mask',
+                    _write(local_mask, affine, path('vsharp_mask.nii'), dtype=np.uint8),
+                    '--output',
+                    path('local.nii'),
+                    '--b0-direction',
+                    *b0,
+                    '--field-strength',
+                    self.inputs.field_strength,
+                    '--echo-times',
+                    *tes,
+                    '--magnitude',
+                    magnitude_file,
+                ],
+                n_threads,
+                work,
+            )
+            local = nb.load(path('local.nii')).get_fdata()
+
+            # 3. Masks of the inversion
+            tight, filled = two_pass_masks(
+                local_mask,
+                noise=noise,
+                local_field=local,
+                voxel_size=voxel_size,
+                lam=self.inputs.mflg_lambda,
+            )
+            if not tight.any():
+                raise RuntimeError(f'Volume {i_vol} has no voxel left in its QSM mask.')
+
+            # 4. Dipole inversion
+            passes = [(tight, 'chi_tight.nii')]
+            if self.inputs.two_pass:
+                passes.append((filled, 'chi_filled.nii'))
+
+            maps = []
+            for pass_mask, out_name in passes:
+                _run_qsmxt(
+                    [
+                        'invert',
+                        'fansi',
+                        path('local.nii'),
+                        '--mask',
+                        _write(pass_mask, affine, path('pass_mask.nii'), dtype=np.uint8),
+                        '--output',
+                        path(out_name),
+                        '--b0-direction',
+                        *b0,
+                        '--field-strength',
+                        self.inputs.field_strength,
+                        '--echo-times',
+                        *tes,
+                        '--magnitude',
+                        ones_file,
+                        '--fansi-te',
+                        fansi_te,
+                    ],
+                    n_threads,
+                    work,
+                )
+                maps.append(nb.load(path(out_name)).get_fdata())
+
+            volume = np.where(tight, maps[0], 0)
+            defined[:, :, :, i_vol] = tight
+            if self.inputs.two_pass:
+                volume = np.where(filled & ~tight, maps[1], volume)
+                defined[:, :, :, i_vol] |= filled
+
+            chi[:, :, :, i_vol] = volume
+
+        out_img = nb.Nifti1Image(chi, affine, ref_img.header)
+        out_img.set_data_dtype(np.float32)
+        out_img.header.set_slope_inter(1, 0)
+        self._results['out_file'] = os.path.abspath('qsm.nii.gz')
+        out_img.to_filename(self._results['out_file'])
+
+        mask_img = nb.Nifti1Image(defined, affine, ref_img.header)
+        mask_img.set_data_dtype(np.uint8)
+        mask_img.header.set_slope_inter(1, 0)
+        self._results['volume_masks'] = os.path.abspath('qsm_volume_masks.nii.gz')
+        mask_img.to_filename(self._results['volume_masks'])
+        return runtime
+
+
+class _QSMTemporalMeanInputSpec(BaseInterfaceInputSpec):
+    in_file = File(exists=True, mandatory=True, desc='Susceptibility series, in ppm')
+    mask_file = File(
+        exists=True,
+        desc=(
+            'Mask of the voxels defined in each volume, resampled with the series '
+            '(default: the nonzero voxels)'
+        ),
+    )
+    skip_vols = traits.Int(0, usedefault=True, desc='Number of non-steady-state volumes')
+    min_fraction = traits.Range(
+        0.0,
+        1.0,
+        value=0.5,
+        usedefault=True,
+        desc='Fraction of the volumes a voxel must be defined in to be averaged',
+    )
+
+
+class _QSMTemporalMeanOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='Temporal mean susceptibility map, in ppm')
+
+
+class QSMTemporalMean(SimpleInterface):
+    """Average a susceptibility series over its steady-state volumes (EPI-QSM).
+
+    See :func:`fmripost_phase.utils.qsm.temporal_mean`.
+    """
+
+    input_spec = _QSMTemporalMeanInputSpec
+    output_spec = _QSMTemporalMeanOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.qsm import temporal_mean
+
+        img = nb.load(self.inputs.in_file)
+        masks = None
+        if isdefined(self.inputs.mask_file):
+            masks = nb.load(self.inputs.mask_file).get_fdata(dtype=np.float32)
+
+        mean = temporal_mean(
+            img.get_fdata(dtype=np.float32),
+            skip_vols=self.inputs.skip_vols,
+            min_fraction=self.inputs.min_fraction,
+            masks=masks,
+        )
+        header = img.header.copy()
+        header.set_data_shape(mean.shape)
+        out_img = nb.Nifti1Image(mean.astype(np.float32), img.affine, header)
+        out_img.set_data_dtype(np.float32)
+        out_img.header.set_slope_inter(1, 0)
+        self._results['out_file'] = os.path.abspath('qsm_mean.nii.gz')
+        out_img.to_filename(self._results['out_file'])
+        return runtime
