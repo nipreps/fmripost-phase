@@ -96,7 +96,9 @@ def test_fd_thresh(tmp_path):
     ('args', 'message'),
     [
         (['--fd-thresh', '0.5'], 'add --epi-qsm'),
-        (['--epi-qsm', '--fd-thresh', '0'], 'must be positive'),
+        (['--epi-qsm', '--fd-thresh', '0'], 'finite, positive'),
+        (['--epi-qsm', '--fd-thresh', 'nan'], 'finite, positive'),
+        (['--epi-qsm', '--fd-thresh', 'inf'], 'finite, positive'),
     ],
 )
 def test_fd_thresh_checks(tmp_path, restore_config, capsys, args, message):

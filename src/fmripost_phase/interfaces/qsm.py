@@ -216,7 +216,8 @@ class MaskToRaw(SimpleInterface):
     motion), which gives, for each voxel of the reference, the raw voxel it is sampled
     from. That mapping is inverted
     (:func:`~fmripost_phase.utils.qsm.invert_mapping`) to bring the mask onto the raw
-    grid. Without a fieldmap, the mask is only resampled to the raw grid.
+    grid. Voxels whose place cannot be found accurately (where the distortion folds the
+    image) are left out. Without a fieldmap, the mask is only resampled to the raw grid.
     The mask is then eroded, as in Kiersnowski et al. (2025).
     """
 
@@ -257,13 +258,16 @@ class MaskToRaw(SimpleInterface):
             raw.affine,
             shape,
         )
-        # Where the distortion folds the image, the mapping cannot be inverted
+        # Where the distortion folds the image, the mapping cannot be inverted: those
+        # voxels are left out of the mask, as their place in the raw data is unknown
         unresolved = mask & (residual > 0.5)
         if unresolved.any():
             runtime.stdout = (
                 f'{unresolved.sum()} voxels of the mask ({unresolved.mean() * 100:.2f}% of '
-                'the grid) could not be mapped back to the raw grid accurately.'
+                'the grid) could not be mapped back to the raw grid accurately, and were '
+                'left out of it.'
             )
+            mask &= ~unresolved
 
         if self.inputs.erode:
             mask = ndimage.binary_erosion(mask, iterations=self.inputs.erode)
@@ -395,7 +399,7 @@ class QSMSeries(SimpleInterface):
             b0_direction,
             default_radii,
             evenly_spaced,
-            phase_to_radians,
+            phase_scale,
             qsm_workers,
             run_mask,
             to_reference,
@@ -431,14 +435,13 @@ class QSMSeries(SimpleInterface):
             [nb.load(f).get_fdata(dtype=np.float32) for f in self.inputs.magnitude],
             axis=-1,
         )
-        # Each echo with the same, fixed scale, so the phase offsets between echoes hold
+        # Every echo with the same, fixed scale, decided from all the echoes together,
+        # so the phase offsets between echoes hold
         phase = np.stack(
-            [
-                phase_to_radians(nb.load(f).get_fdata(dtype=np.float32)).astype(np.float32)
-                for f in self.inputs.phase
-            ],
+            [nb.load(f).get_fdata(dtype=np.float32) for f in self.inputs.phase],
             axis=-1,
         )
+        phase *= np.float32(phase_scale(*np.moveaxis(phase, -1, 0)))
         if magnitude.ndim != 5 or phase.shape != magnitude.shape:
             raise ValueError(
                 f'The magnitude ({magnitude.shape[:-1]}) and phase ({phase.shape[:-1]}) '

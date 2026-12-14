@@ -12,6 +12,7 @@ from fmripost_phase.utils.qsm import (
     default_radii,
     mflg_mask,
     noise_mask,
+    phase_scale,
     phase_to_radians,
     robust_z,
     smv_kernel,
@@ -458,6 +459,13 @@ def test_phase_to_radians():
     with pytest.raises(ValueError, match='no finite values'):
         phase_to_radians(np.array([np.nan]))
 
+    # Decided from every echo together
+    assert phase_scale(np.array([-3, 2]), np.array([-4000, 4000])) == np.pi / 4096
+    assert phase_scale(np.array([-3.0, 2.0]), np.array([0.5, 3.1])) == 1.0
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        # Integers with radians
+        phase_scale(np.array([-4000, 4000]), np.array([0.5, 3.1]))
+
 
 def test_mask_follows_head_motion():
     """A mask moves to where the head is in a volume, and back to the reference."""
@@ -479,6 +487,14 @@ def test_temporal_mean_masks():
     series = np.ones((2, 2, 2, 3))
     with pytest.raises(ValueError, match='do not match'):
         temporal_mean(series, masks=np.ones((2, 2, 2, 2)))
+
+    # Values that are not finite are not data, with or without masks
+    values = np.array([[[[1.0, np.nan, 3.0, np.inf]]]])
+    assert temporal_mean(values, min_fraction=0).ravel().tolist() == [2.0]
+    masked = temporal_mean(values, min_fraction=0, masks=np.ones(values.shape))
+    assert masked.ravel().tolist() == [2.0]
+    _, deviation = temporal_mean(values, min_fraction=0, return_deviation=True)
+    assert np.isnan(deviation[[1, 3]]).all()
 
     # Voxels outside every mask stay zero, whatever the fraction required
     masks = np.zeros_like(series)
@@ -676,3 +692,36 @@ def test_qsm_temporal_mean_fd(tmp_path):
             confounds_file=str(confounds),
             fd_thresh=0.5,
         ).run(cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ('desc', 'shape', 'expected'),
+    [
+        ('fQSM', (4, 4, 4, 3), 'sub-01_task-rest_space-T1w_desc-fQSM_Chimap.nii.gz'),
+        (None, (4, 4, 4), 'sub-01_task-rest_space-T1w_Chimap.nii.gz'),
+    ],
+)
+def test_qsm_output_names(tmp_path, desc, shape, expected):
+    """The derivatives sink names the susceptibility maps, without echo or part."""
+    from fmripost_phase.interfaces.bids import DerivativesDataSink
+
+    in_file = tmp_path / 'qsm.nii.gz'
+    nb.Nifti1Image(np.zeros(shape, np.float32), np.eye(4)).to_filename(in_file)
+    sink = DerivativesDataSink(
+        base_directory=str(tmp_path / 'out'),
+        source_file='sub-01/func/sub-01_task-rest_echo-1_part-mag_bold.nii.gz',
+        in_file=str(in_file),
+        suffix='Chimap',
+        dismiss_entities=['echo', 'part'],
+        space='T1w',
+        compress=True,
+        meta_dict={'Units': 'ppm'},
+    )
+    if desc:
+        sink.inputs.desc = desc
+
+    result = sink.run(cwd=tmp_path)
+    out_file = result.outputs.out_file
+    out_file = out_file[0] if isinstance(out_file, list) else out_file
+    assert out_file.endswith(f'sub-01/func/{expected}')
+    assert (tmp_path / 'out' / 'sub-01' / 'func' / expected.replace('.nii.gz', '.json')).exists()

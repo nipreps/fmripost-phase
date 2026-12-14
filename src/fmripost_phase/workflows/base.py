@@ -253,7 +253,7 @@ Functional data postprocessing
     workflow.__desc__ += func_pre_desc
 
     for bold_file in bold_files:
-        single_run_wf = init_single_run_wf(bold_file)
+        single_run_wf = init_single_run_wf(bold_file, selected=bold_files)
         workflow.add_nodes([single_run_wf])
 
     return clean_datasinks(workflow)
@@ -292,8 +292,12 @@ def collect_bold_files(subject_id: str) -> list[str]:
     return sorted(bold_files)
 
 
-def init_single_run_wf(bold_file):
+def init_single_run_wf(bold_file, selected=None):
     """Set up a single-run workflow for fMRIPost-Phase.
+
+    ``selected`` lists the BOLD files postprocessed for the subject (default: every echo
+    of the run): the susceptibility maps of a multi-echo run are reconstructed in the
+    workflow of its first selected echo.
 
     ``bold_file`` is a raw magnitude series (``part-mag``); each echo of a multi-echo run
     is postprocessed on its own. Its phase series is found in the raw dataset, and the
@@ -407,7 +411,7 @@ def init_single_run_wf(bold_file):
 
     # Susceptibility maps combine the echoes of a run, so they are reconstructed once,
     # in the workflow of the run's first echo, from every echo's raw data
-    qsm = _qsm_inputs(bold_file, bold_metadata) if _builds_qsm(bold_file) else None
+    qsm = _qsm_inputs(bold_file, bold_metadata) if _builds_qsm(bold_file, selected) else None
 
     inputnode = pe.Node(
         niu.IdentityInterface(
@@ -1204,18 +1208,25 @@ def init_single_run_wf(bold_file):
     return clean_datasinks(workflow, source_file=bold_file)
 
 
-def _builds_qsm(bold_file):
+def _builds_qsm(bold_file, selected=None):
     """Whether the workflow of ``bold_file`` reconstructs the run's susceptibility maps.
 
     They are requested with ``--fqsm`` or ``--epi-qsm``, and combine every echo of a run,
-    so only the workflow of a run's first echo reconstructs them.
+    so only the workflow of one echo of a run reconstructs them: the first of the run's
+    echoes in ``selected`` (the files postprocessed, which filters may limit to some
+    echoes), or of all its echoes without ``selected``.
     """
     from fmripost_phase.utils.collect import first_echoes, run_echoes
 
     if not (config.workflow.fqsm or config.workflow.epi_qsm):
         return False
 
-    return first_echoes(run_echoes(bold_file)) == [str(bold_file)]
+    echoes = [str(path) for path in run_echoes(bold_file)]
+    if selected is not None:
+        chosen = {str(path) for path in selected}
+        echoes = [path for path in echoes if path in chosen] or [str(bold_file)]
+
+    return first_echoes(echoes) == [str(bold_file)]
 
 
 def _qsm_inputs(bold_file, metadata):

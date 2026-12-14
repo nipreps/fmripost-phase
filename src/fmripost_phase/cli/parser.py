@@ -824,8 +824,12 @@ def parse_args(args=None, namespace=None):
         )
 
     if config.workflow.fd_thresh is not None:
-        if config.workflow.fd_thresh <= 0:
-            parser.error(f'--fd-thresh must be positive, not {config.workflow.fd_thresh}.')
+        import math
+
+        if not (math.isfinite(config.workflow.fd_thresh) and config.workflow.fd_thresh > 0):
+            parser.error(
+                f'--fd-thresh must be a finite, positive number, not {config.workflow.fd_thresh}.'
+            )
 
         if not config.workflow.epi_qsm:
             parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm.')

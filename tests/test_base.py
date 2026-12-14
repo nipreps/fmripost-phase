@@ -385,6 +385,16 @@ def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
     assert run_wf.get_node('qsm_series') is None
     assert not [name for name in run_wf.list_node_names() if 'QSM' in name]
 
+    # With only echoes 2 and 3 selected (by a filter), echo 2 reconstructs QSM, from
+    # every echo of the run
+    selected = [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (2, 3)
+    ]
+    run_wf = init_single_run_wf(selected[0], selected=selected)
+    assert len(run_wf.get_node('qsm_series').inputs.magnitude) == 3
+    run_wf = init_single_run_wf(selected[1], selected=selected)
+    assert run_wf.get_node('qsm_series') is None
+
 
 def test_init_single_run_wf_output_spaces(phase_config):
     """Without output spaces, the derivatives are only used for the reports."""

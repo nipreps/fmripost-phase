@@ -416,7 +416,8 @@ def temporal_mean(
 
     A voxel is defined in a volume where it is within that volume's mask: ``masks`` (a
     series of the same shape, defined where above 0.5, as after interpolation), or the
-    nonzero voxels without it. Each voxel is averaged over the volumes it is defined in,
+    nonzero voxels without it, and where its value is finite (not NaN or infinite). Each
+    voxel is averaged over the volumes it is defined in,
     and is zero if it is defined in fewer than ``min_fraction`` of the volumes.
 
     With ``trim``, the average is a trimmed mean: in each voxel, the lowest and highest
@@ -500,6 +501,7 @@ def temporal_mean(
         else:
             in_mask = np.asarray(masks[first : first + chunk_size], dtype=float) > 0.5
 
+        in_mask &= np.isfinite(chunk)
         defined = in_mask & included
         count = defined.sum(axis=-1)
         # A voxel in no volume's mask stays zero, even with min_fraction=0
@@ -569,12 +571,12 @@ def robust_z(values):
     return (values - median) / scale
 
 
-def phase_to_radians(phase):
-    """Convert raw phase data to radians with a fixed scale, the same for every echo.
+def phase_scale(*echoes):
+    """The scale that converts the raw phase of every echo to radians, decided jointly.
 
     The phase of every echo must be converted alike, or the phase offsets between echoes
     change, and the fit of the phase over the echo times with them. So the scale comes
-    from the units of the data, not from their range:
+    from the units of the data of all the echoes together, not from the range of each:
 
     - data within [-pi, pi] or [0, 2 pi] are already in radians;
     - integer-valued data within [-4096, 4095] or [0, 4095] are the 12-bit encoding of
@@ -589,30 +591,59 @@ def phase_to_radians(phase):
 
     Examples
     --------
-    >>> phase_to_radians(np.array([-4096, 0, 2048])).tolist()
-    [-3.141592653589793, 0.0, 1.5707963267948966]
-    >>> phase_to_radians(np.array([0.5, 6.0])).tolist()
-    [0.5, 6.0]
+    >>> phase_scale(np.array([-4096, 0, 2048])) == np.pi / 4096
+    True
+    >>> phase_scale(np.array([0.5, 6.0]))
+    1.0
+
+    An echo of 12-bit data whose values happen to be within [-pi, pi] is scaled as the
+    other echoes are:
+
+    >>> phase_scale(np.array([-3, 2]), np.array([-4000, 4000])) == np.pi / 4096
+    True
     """
-    phase = np.asarray(phase, dtype=float)
-    finite = phase[np.isfinite(phase)]
-    if finite.size == 0:
+    if not echoes:
+        raise ValueError('No phase data were given.')
+
+    low, high = np.inf, -np.inf
+    integers = True
+    for echo in echoes:
+        echo = np.asarray(echo)
+        finite = echo[np.isfinite(echo)]
+        if finite.size == 0:
+            continue
+
+        low, high = min(low, finite.min()), max(high, finite.max())
+        integers = integers and bool(np.all(finite == np.round(finite)))
+
+    if low > high:
         raise ValueError('The phase data have no finite values.')
 
-    low, high = finite.min(), finite.max()
     tolerance = 1e-3
     if (low >= -np.pi - tolerance and high <= np.pi + tolerance) or (
         low >= -tolerance and high <= 2 * np.pi + tolerance
     ):
-        return phase
+        return 1.0
 
-    if low >= -4096 and high <= 4095 and np.all(finite == np.round(finite)):
-        return phase * (np.pi / 4096)
+    if low >= -4096 and high <= 4095 and integers:
+        return np.pi / 4096
 
     raise ValueError(
         f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: '
         'they must be in radians, or integers in [-4096, 4095].'
     )
+
+
+def phase_to_radians(phase):
+    """Convert the raw phase of one echo to radians (see :func:`phase_scale`).
+
+    Examples
+    --------
+    >>> phase_to_radians(np.array([-4096, 0, 2048])).tolist()
+    [-3.141592653589793, 0.0, 1.5707963267948966]
+    """
+    phase = np.asarray(phase, dtype=float)
+    return phase * phase_scale(phase)
 
 
 def _voxel_map(matrix, affine):
