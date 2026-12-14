@@ -218,7 +218,26 @@ def test_init_single_run_wf_delta_phase(phase_config):
         assert any('part-mag_bold' in source for source in sources)
         assert any('part-phase_bold' in source for source in sources)
 
+    # The wrap-fraction map comes from the node that computes the phase change in each
+    # space, and has no time axis
+    for slug, delta_name in (
+        ('func', 'delta_phase_boldref'),
+        ('T1w', 'delta_phase_T1w'),
+        ('MNI152NLin6Asym_res_2', 'delta_phase_MNI152NLin6Asym_res_2'),
+    ):
+        ds_wrap = run_wf.get_node(f'ds_deltaPhaseWrap_{slug}')
+        assert [node.name for node in run_wf._graph.predecessors(ds_wrap)] == [delta_name]
+        assert ds_wrap.inputs.desc == 'deltaPhaseWrap'
+        assert ds_wrap.inputs.suffix == 'boldmap'
+        assert ds_wrap.inputs.part == 'phase'
+        meta = ds_wrap.inputs.meta_dict
+        assert 'pi/2' in meta['Description']
+        assert 'RepetitionTime' not in meta
+        assert any('part-mag_bold' in source for source in meta['Sources'])
+
+    assert run_wf.get_node('deltaPhaseWrap_carpet_wf') is None
     assert 'complex division' in run_wf.__desc__
+    assert 'pi/2' in run_wf.__desc__
 
     phase_config.workflow.delta_phase = False
     run_wf = init_single_run_wf(_bold_file())

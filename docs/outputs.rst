@@ -122,6 +122,8 @@ and stored in the ``func/`` subfolder::
     func/
       <source_entities>[_space-<label>]_part-phase_desc-deltaPhase_bold.nii.gz
       <source_entities>[_space-<label>]_part-phase_desc-deltaPhase_bold.json
+      <source_entities>[_space-<label>]_part-phase_desc-deltaPhaseWrap_boldmap.nii.gz
+      <source_entities>[_space-<label>]_part-phase_desc-deltaPhaseWrap_boldmap.json
 
 Following [Chen2016]_ and [Chen2018]_, δφ is the angle of the ratio of each volume
 to the reference volume, as unit-magnitude complex numbers,
@@ -129,11 +131,27 @@ to the reference volume, as unit-magnitude complex numbers,
 As in [Chen2019]_, the reference is the middle volume of the series
 (here, of its steady-state volumes).
 The static phase of each voxel cancels in the ratio, so δφ is a derivative of the data,
-not a model: it can be analyzed like any other BOLD series,
-for example with a standard GLM or for functional connectivity.
-It is not unwrapped in time, so it is only correct where the phase changes by less
-than π from the reference.
+not a model.
 The non-steady-state volumes are kept, as in the other outputs.
+
+δφ is not unwrapped in time, so it is a circular quantity, not a linear one.
+It can be analyzed like a BOLD series (for example, with a standard GLM or for
+functional connectivity) only in voxels where it stays well below π in magnitude
+throughout the run, so that it never wraps.
+The papers above rely on that condition, which can fail with slow field drift,
+residual head motion, physiological field changes (larger at high field strength),
+and in voxels near air-tissue boundaries or large veins.
+Where the magnitude is low, the phase is dominated by noise and δφ is spread around
+the whole circle: such voxels should be masked out in any case.
+A single wrap is a jump of 2π, which overwhelms a BOLD effect in a GLM
+or a correlation.
+
+To find the voxels where δφ can be treated as a linear signal, the ``deltaPhaseWrap``
+map gives, for each voxel, the fraction of the steady-state volumes in which
+``|δφ| > π/2``, between 0 and 1.
+Voxels where it is above 0 are near wrapping or dominated by noise,
+and should be excluded (or the fraction thresholded) before a linear analysis of δφ.
+The map is computed in each output space from the δφ in that space.
 
 The division uses the phase alone, but the phase it divides has been resampled
 (for head motion, distortion correction, and the output space) through the real and

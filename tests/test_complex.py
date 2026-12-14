@@ -123,3 +123,29 @@ def test_delta_phase_interface(tmp_path):
     assert img.get_data_dtype() == np.float32
     assert np.allclose(img.affine, affine)
     assert np.allclose(img.get_fdata(), np.broadcast_to(change, img.shape), atol=1e-5)
+
+    # The changes stay below pi/2, so no volume is near wrapping
+    fraction = nb.load(result.outputs.wrap_fraction)
+    assert fraction.shape == (3, 3, 3)
+    assert fraction.get_data_dtype() == np.float32
+    assert np.allclose(fraction.affine, affine)
+    assert np.all(fraction.get_fdata() == 0)
+
+
+def test_wrap_fraction():
+    """The fraction counts the steady-state volumes with |delta| above the threshold."""
+    from fmripost_phase.utils.complex import delta_phase, wrap_fraction
+
+    # A slow drift of 6 rad over the run nears wrapping at the ends, relative to the middle
+    drift = np.linspace(-3.0, 3.0, 9)
+    phase = np.stack([np.zeros(9), drift])
+    fraction = wrap_fraction(delta_phase(phase))
+    assert fraction[0] == 0
+    # |drift| > pi/2 in the first two and last two volumes
+    assert np.isclose(fraction[1], 4 / 9)
+    # Non-steady-state volumes are left out, unless every volume is one
+    assert np.isclose(wrap_fraction(delta_phase(phase, skip_vols=2), skip_vols=2)[1], 2 / 7)
+    assert np.isclose(wrap_fraction(delta_phase(phase), skip_vols=9)[1], 4 / 9)
+    # Noise spread around the circle is flagged in most volumes
+    noise = np.random.default_rng(0).uniform(-np.pi, np.pi, (1, 200))
+    assert 0.3 < wrap_fraction(delta_phase(noise))[0] < 0.7

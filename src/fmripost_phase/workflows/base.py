@@ -876,12 +876,20 @@ def init_single_run_wf(bold_file):
             ),
             'Units': 'rad',
         },
+        'deltaPhaseWrap': {
+            'Description': (
+                'Fraction of the steady-state volumes of each voxel whose temporal phase '
+                'change (desc-deltaPhase) exceeds pi/2 in magnitude, between 0 and 1. '
+                'Where it is above 0, the phase change is near wrapping or dominated by '
+                'noise, and cannot be analyzed as a linear signal.'
+            ),
+        },
     }
 
     def _sidecar(derivative, space_plan):
         """The sidecar of a derivative in one space, with the files it comes from."""
         sources = [phase_file]
-        if derivative in boldref_derivatives:
+        if derivative in boldref_derivatives or derivative == 'deltaPhaseWrap':
             # Phase regression fits the phase to the magnitude, and the phase change
             # comes from the phase resampled through the real and imaginary parts
             sources.insert(0, bold_file)
@@ -948,9 +956,13 @@ def init_single_run_wf(bold_file):
     for space_plan in plan.outputs:
         slug = space_slug(space_plan)
         for derivative in derivatives:
+            # The node that computes the phase change in this space, if any
+            delta_node = None
             if space_plan.kind == 'func':
                 # Already in the BOLD reference space
                 source = (boldref_buffer, derivative)
+                if derivative == 'deltaPhase':
+                    delta_node = delta_phase_boldref
             elif derivative in native_derivatives:
                 # From the run's native space, in one step
                 deriv_space_wf = _init_resample_wf(
@@ -963,7 +975,8 @@ def init_single_run_wf(bold_file):
                 source = (deriv_space_wf, 'outputnode.bold')
             elif derivative == 'deltaPhase':
                 # Computed in the space, from the complex data resampled there
-                source = (_init_delta_phase_space(space_plan), 'out_file')
+                delta_node = _init_delta_phase_space(space_plan)
+                source = (delta_node, 'out_file')
             else:
                 # From the BOLD reference space, where head motion and distortions
                 # have been corrected
@@ -994,6 +1007,26 @@ def init_single_run_wf(bold_file):
                 name=f'ds_{derivative}_{slug}',
             )
             workflow.connect([(source[0], ds_deriv, [(source[1], 'in_file')])])
+
+            if delta_node is not None:
+                # The fraction of volumes near wrapping, a 3D map with no time axis
+                wrap_meta = {
+                    key: value
+                    for key, value in _sidecar('deltaPhaseWrap', space_plan).items()
+                    if key not in ('RepetitionTime', 'SliceTimingCorrected')
+                }
+                ds_wrap = pe.Node(
+                    DerivativesDataSink(
+                        desc='deltaPhaseWrap',
+                        part='phase',
+                        suffix='boldmap',
+                        compress=True,
+                        meta_dict=wrap_meta,
+                        **space_plan.entities,
+                    ),
+                    name=f'ds_deltaPhaseWrap_{slug}',
+                )
+                workflow.connect([(delta_node, ds_wrap, [('wrap_fraction', 'in_file')])])
 
     workflow.__desc__ = _run_description(
         denoise_method=config.workflow.thermal_denoise_method,
@@ -1321,7 +1354,10 @@ The temporal phase change of each volume was extracted in the BOLD reference spa
 complex division [@chen2016phase; @chen2018perturbation]: the angle of the ratio of
 each volume to the middle steady-state volume [@chen2019phase], in radians,
 wrapped to [-pi, pi].
-The static phase of each voxel cancels in the ratio, and the phase change was not unwrapped.""")
+The static phase of each voxel cancels in the ratio, and the phase change was not unwrapped.
+As the phase change is only a linear signal where it does not wrap, the fraction of the
+steady-state volumes of each voxel with a phase change above pi/2 in magnitude was
+also computed, to identify the voxels near wrapping or dominated by noise.""")
 
     if spaces:
         sdc = ', susceptibility distortion correction,' if fieldmap else ','

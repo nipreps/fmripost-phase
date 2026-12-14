@@ -112,6 +112,44 @@ def delta_phase(phase, skip_vols=0):
     return np.angle(np.exp(1j * phase) * np.exp(-1j * reference)[..., np.newaxis])
 
 
+def wrap_fraction(delta, skip_vols=0, threshold=np.pi / 2):
+    """Compute the fraction of volumes whose phase change is near wrapping.
+
+    The phase change from :func:`delta_phase` is only a linear (real-valued) signal
+    where it stays well below pi in magnitude: beyond pi, it wraps by 2 pi, and where
+    the phase is dominated by noise, it is spread around the whole circle. This is the
+    fraction of the steady-state volumes of each voxel with ``|delta| > threshold``,
+    to flag the voxels where the phase change cannot be analyzed as a linear signal.
+
+    Parameters
+    ----------
+    delta : :obj:`numpy.ndarray`
+        Phase change, in radians, with time on the last axis.
+    skip_vols : :obj:`int`
+        Number of initial non-steady-state volumes, left out of the fraction.
+        If every volume is non-steady-state, all volumes are used.
+    threshold : :obj:`float`
+        Phase change above which a volume is counted as near wrapping, in radians.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The fraction of volumes near wrapping, between 0 and 1, with the shape of
+        ``delta`` without its last axis.
+
+    Examples
+    --------
+    >>> delta = np.array([[3.0, 0.1, -2.0, 0.0, 0.2]])
+    >>> wrap_fraction(delta).tolist()
+    [0.4]
+    >>> wrap_fraction(delta, skip_vols=1).tolist()
+    [0.25]
+    """
+    n_vols = delta.shape[-1]
+    first = skip_vols if skip_vols < n_vols else 0
+    return np.mean(np.abs(delta[..., first:]) > threshold, axis=-1)
+
+
 def to_mag(real, imag):
     """Convert real and imaginary data to magnitude data.
 
