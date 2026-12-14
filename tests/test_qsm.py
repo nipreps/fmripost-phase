@@ -466,6 +466,13 @@ def test_phase_to_radians():
         # Integers with radians
         phase_scale(np.array([-4000, 4000]), np.array([0.5, 3.1]))
 
+    # 12-bit data stored with a NIfTI scale factor are not integers, but span the range
+    scaled = np.arange(65536, dtype=np.uint16)[::97] * np.float32(8190 / 65535) - 4096
+    assert phase_scale(scaled) == np.pi / 4096
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        # Degrees: not integers, and spanning less than half the 12-bit range
+        phase_scale(np.array([-179.5, 0.5, 179.5]))
+
 
 def test_mask_follows_head_motion():
     """A mask moves to where the head is in a volume, and back to the reference."""

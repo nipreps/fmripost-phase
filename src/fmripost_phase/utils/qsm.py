@@ -579,8 +579,10 @@ def phase_scale(*echoes):
     from the units of the data of all the echoes together, not from the range of each:
 
     - data within [-pi, pi] or [0, 2 pi] are already in radians;
-    - integer-valued data within [-4096, 4095] or [0, 4095] are the 12-bit encoding of
-      [-pi, pi) (Siemens), scaled by pi / 4096.
+    - data within [-4096, 4096] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
+      by pi / 4096, if every echo is integers or spans more than half of that range.
+      Data stored with a NIfTI scale factor are not integers, but still span the range
+      (data in radians or degrees cannot).
 
     The phase only enters as an angle, so an offset of 2 pi does not matter.
 
@@ -601,12 +603,18 @@ def phase_scale(*echoes):
 
     >>> phase_scale(np.array([-3, 2]), np.array([-4000, 4000])) == np.pi / 4096
     True
+
+    12-bit data stored as unsigned integers with a scale factor (and so not integers):
+
+    >>> phase_scale(np.array([-4096.0, 0.0625, 4094.0])) == np.pi / 4096
+    True
     """
     if not echoes:
         raise ValueError('No phase data were given.')
 
     low, high = np.inf, -np.inf
-    integers = True
+    # Whether every echo looks like 12-bit data: integers, or spanning the 12-bit range
+    twelve_bit = True
     for echo in echoes:
         echo = np.asarray(echo)
         finite = echo[np.isfinite(echo)]
@@ -614,7 +622,9 @@ def phase_scale(*echoes):
             continue
 
         low, high = min(low, finite.min()), max(high, finite.max())
-        integers = integers and bool(np.all(finite == np.round(finite)))
+        twelve_bit = twelve_bit and bool(
+            np.all(finite == np.round(finite)) or finite.max() - finite.min() > 4096
+        )
 
     if low > high:
         raise ValueError('The phase data have no finite values.')
@@ -625,12 +635,13 @@ def phase_scale(*echoes):
     ):
         return 1.0
 
-    if low >= -4096 and high <= 4095 and integers:
+    if low >= -4096 - tolerance and high <= 4096 + tolerance and twelve_bit:
         return np.pi / 4096
 
     raise ValueError(
-        f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: '
-        'they must be in radians, or integers in [-4096, 4095].'
+        f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: they must be '
+        'in radians, or in [-4096, 4096] (each echo integers, or spanning more than half '
+        'that range).'
     )
 
 
