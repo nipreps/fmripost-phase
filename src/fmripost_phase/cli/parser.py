@@ -849,7 +849,6 @@ def parse_args(args=None, namespace=None):
         )
 
     # Validate raw inputs if running in raw+derivatives mode.
-    # Anatomical inputs come from the derivatives, so the raw dataset needs no T1w.
     if derivatives and not opts.skip_bids_validation:
         from fmripost_phase.utils.bids import validate_input_dir
 
@@ -860,7 +859,6 @@ def parse_args(args=None, namespace=None):
             config.environment.exec_env,
             bids_dir,
             config.execution.participant_label,
-            need_T1w=False,
         )
 
     # Setup directories

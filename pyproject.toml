@@ -134,7 +134,7 @@ python = "3.14.*"
 ants = ">=2.6"
 # AFNI (3dTshift), ROMEO, LayNii and svht_denoise are not installed from conda:
 # the Docker image downloads or builds them (see Dockerfile)
-# nipype workflow graphs; npm tools in the container (svgo, bids-validator);
+# nipype workflow graphs; npm tools in the container (svgo);
 # git-annex for TemplateFlow users with DataLad superdatasets
 git-annex = { version = "*", build = "alldep*" }
 graphviz = ">=12.2"
