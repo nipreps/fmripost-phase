@@ -64,3 +64,88 @@ def test_interpolation_across_a_wrap(tmp_path):
 
     assert np.abs(complex_error).max() < 0.05
     assert np.abs(direct_error).max() > 1
+
+
+def test_delta_phase_matches_complex_division():
+    """The phase change is Arg(exp(i*phase[t]) / exp(i*phase[ref])), ref the middle volume."""
+    from fmripost_phase.utils.complex import delta_phase
+
+    rng = np.random.default_rng(0)
+    static = rng.uniform(-np.pi, np.pi, (4, 4, 1))
+    change = 0.2 * np.sin(np.linspace(0, 4 * np.pi, 21))  # zero at the middle volume
+    phase = np.angle(np.exp(1j * (static + change)))  # wrapped
+
+    delta = delta_phase(phase)
+    expected = np.angle(np.exp(1j * phase) / np.exp(1j * phase[..., 10:11]))
+    assert delta.shape == phase.shape
+    assert np.allclose(delta, expected)
+    # The static phase cancels, so the change is recovered in every voxel
+    assert np.allclose(delta, np.broadcast_to(change, delta.shape))
+
+
+def test_delta_phase_wraps():
+    """Changes beyond pi from the reference wrap, without unwrapping."""
+    from fmripost_phase.utils.complex import delta_phase
+
+    phase = np.array([[0.0, 2.0, 4.0]])
+    assert np.allclose(delta_phase(phase), [[-2.0, 0.0, 2.0]])
+    # The middle of the two steady-state volumes is the last one
+    delta = delta_phase(phase, skip_vols=1)
+    assert np.allclose(delta, [[np.angle(np.exp(-4j)), -2.0, 0.0]])
+
+
+def test_delta_phase_skip_vols():
+    """Non-steady-state volumes are left out when choosing the middle volume, but kept."""
+    from fmripost_phase.utils.complex import delta_phase
+
+    phase = np.array([[0.5, 0.5, 0.1, 0.2, 0.3]])
+    # The middle of all five volumes is the third; of the last three, the fourth
+    assert np.allclose(delta_phase(phase), phase - 0.1)
+    assert np.allclose(delta_phase(phase, skip_vols=2), phase - 0.2)
+    # With only non-steady-state volumes, the middle of all of them is used
+    assert np.allclose(delta_phase(phase, skip_vols=5), phase - 0.1)
+
+
+def test_delta_phase_interface(tmp_path):
+    """DeltaPhase writes float32 phase changes, in radians, on the phase's grid."""
+    from fmripost_phase.interfaces.complex import DeltaPhase
+
+    rng = np.random.default_rng(0)
+    affine = np.diag([2.0, 2.0, 2.0, 1.0])
+    static = rng.uniform(-np.pi, np.pi, (3, 3, 3, 1))
+    change = np.linspace(-0.3, 0.3, 7)  # zero at the middle volume
+    phase = np.angle(np.exp(1j * (static + change))).astype(np.float32)
+    nb.Nifti1Image(phase, affine).to_filename(tmp_path / 'phase.nii.gz')
+
+    result = DeltaPhase(phase=str(tmp_path / 'phase.nii.gz')).run(cwd=tmp_path)
+
+    img = nb.load(result.outputs.out_file)
+    assert img.get_data_dtype() == np.float32
+    assert np.allclose(img.affine, affine)
+    assert np.allclose(img.get_fdata(), np.broadcast_to(change, img.shape), atol=1e-5)
+
+    # The changes stay below pi/2, so no volume is near wrapping
+    fraction = nb.load(result.outputs.wrap_fraction)
+    assert fraction.shape == (3, 3, 3)
+    assert fraction.get_data_dtype() == np.float32
+    assert np.allclose(fraction.affine, affine)
+    assert np.all(fraction.get_fdata() == 0)
+
+
+def test_wrap_fraction():
+    """The fraction counts the steady-state volumes with |delta| above the threshold."""
+    from fmripost_phase.utils.complex import delta_phase, wrap_fraction
+
+    # A slow drift of 6 rad over the run nears wrapping at the ends, relative to the middle
+    drift = np.linspace(-3.0, 3.0, 9)
+    phase = np.stack([np.zeros(9), drift])
+    fraction = wrap_fraction(delta_phase(phase))
+    assert fraction[0] == 0
+    # |drift| > pi/2 in the first two and last two volumes
+    assert np.isclose(fraction[1], 4 / 9)
+    # Non-steady-state volumes are left out, unless every volume is one
+    assert np.isclose(wrap_fraction(delta_phase(phase, skip_vols=2), skip_vols=2)[1], 2 / 7)
+    assert np.isclose(wrap_fraction(delta_phase(phase), skip_vols=9)[1], 4 / 9)
+    # Noise spread around the circle is flagged in most volumes
+    noise = np.random.default_rng(0).uniform(-np.pi, np.pi, (1, 200))
+    assert 0.3 < wrap_fraction(delta_phase(noise))[0] < 0.7

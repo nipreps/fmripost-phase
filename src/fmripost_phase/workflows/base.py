@@ -324,7 +324,12 @@ def init_single_run_wf(bold_file):
     from niworkflows.interfaces.header import ValidateImage
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian, Scale2Radians
+    from fmripost_phase.interfaces.complex import (
+        CartesianToPolar,
+        DeltaPhase,
+        PolarToCartesian,
+        Scale2Radians,
+    )
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
     from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
@@ -610,6 +615,54 @@ def init_single_run_wf(bold_file):
         (imaginary_boldref_wf, to_polar, [('outputnode.bold', 'imaginary')]),
     ])  # fmt:skip
 
+    def _init_delta_phase(suffix, polar, node_mem_gb):
+        """Compute the phase change relative to the middle volume, by complex division.
+
+        ``polar`` is a node with the wrapped ``phase`` of the series.
+        """
+        delta_phase = pe.Node(
+            DeltaPhase(skip_vols=skip_vols),
+            name=f'delta_phase_{suffix}',
+            mem_gb=node_mem_gb,
+        )
+        workflow.connect([(polar, delta_phase, [('phase', 'phase')])])
+        return delta_phase
+
+    if config.workflow.delta_phase:
+        delta_phase_boldref = _init_delta_phase('boldref', to_polar, mem_gb['filesize'] * 4)
+
+    def _init_delta_phase_space(space_plan):
+        """Compute the phase change in one output space.
+
+        The phase change is wrapped, so it is not interpolated: the real and imaginary
+        parts are resampled from the run's original grid to the space, in one step,
+        and the phase change is computed there.
+        """
+        slug = space_slug(space_plan)
+        polar_mem_gb = mem_gb['resampled'] * 4
+        real_space_wf = _init_resample_wf(
+            f'real_{slug}_wf',
+            space_plan,
+            jacobian=generation.jacobian,
+        )
+        imaginary_space_wf = _init_resample_wf(
+            f'imaginary_{slug}_wf',
+            space_plan,
+            jacobian=generation.jacobian,
+        )
+        to_polar_space = pe.Node(
+            CartesianToPolar(),
+            name=f'to_polar_{slug}',
+            mem_gb=polar_mem_gb,
+        )
+        workflow.connect([
+            (to_cartesian, real_space_wf, [('real', 'inputnode.bold_minimal')]),
+            (to_cartesian, imaginary_space_wf, [('imaginary', 'inputnode.bold_minimal')]),
+            (real_space_wf, to_polar_space, [('outputnode.bold', 'real')]),
+            (imaginary_space_wf, to_polar_space, [('outputnode.bold', 'imaginary')]),
+        ])  # fmt:skip
+        return _init_delta_phase(slug, to_polar_space, polar_mem_gb)
+
     # Unwrap the resampled phase in space, in the BOLD reference space
     unwrap_boldref = _init_unwrap(
         '_boldref',
@@ -744,12 +797,16 @@ def init_single_run_wf(bold_file):
         )
         boldref_derivatives['phaseNoise'] = (phase_regression_wf, 'outputnode.phase')
 
+    if config.workflow.delta_phase:
+        boldref_derivatives['deltaPhase'] = (delta_phase_boldref, 'out_file')
+
     derivative_metadata = {
         'jolt': {'part': 'phase', 'suffix': 'bold'},
         'jump': {'part': 'phase', 'suffix': 'bold'},
         'laplacian': {'part': 'phase', 'suffix': 'bold'},
         'phaseDenoised': {'part': 'mag', 'suffix': 'bold'},
         'phaseNoise': {'part': 'phase', 'suffix': 'bold'},
+        'deltaPhase': {'part': 'phase', 'suffix': 'bold'},
     }
     derivatives = [*native_derivatives, *boldref_derivatives]
 
@@ -811,13 +868,30 @@ def init_single_run_wf(bold_file):
             'Description': 'Phase-derived noise fitted to the magnitude data.',
             'Units': 'arbitrary',
         },
+        'deltaPhase': {
+            'Description': (
+                'Temporal phase change of each volume relative to the middle '
+                'steady-state volume, by complex division (doi:10.1088/2057-1976/2/2/025015), '
+                'wrapped to [-pi, pi].'
+            ),
+            'Units': 'rad',
+        },
+        'deltaPhaseWrap': {
+            'Description': (
+                'Fraction of the steady-state volumes of each voxel whose temporal phase '
+                'change (desc-deltaPhase) exceeds pi/2 in magnitude, between 0 and 1. '
+                'Where it is above 0, the phase change is near wrapping or dominated by '
+                'noise, and cannot be analyzed as a linear signal.'
+            ),
+        },
     }
 
     def _sidecar(derivative, space_plan):
         """The sidecar of a derivative in one space, with the files it comes from."""
         sources = [phase_file]
-        if derivative in boldref_derivatives:
-            # Phase regression fits the phase to the magnitude
+        if derivative in boldref_derivatives or derivative == 'deltaPhaseWrap':
+            # Phase regression fits the phase to the magnitude, and the phase change
+            # comes from the phase resampled through the real and imaginary parts
             sources.insert(0, bold_file)
 
         sources.append(run_inputs.hmc)
@@ -882,9 +956,13 @@ def init_single_run_wf(bold_file):
     for space_plan in plan.outputs:
         slug = space_slug(space_plan)
         for derivative in derivatives:
+            # The node that computes the phase change in this space, if any
+            delta_node = None
             if space_plan.kind == 'func':
                 # Already in the BOLD reference space
                 source = (boldref_buffer, derivative)
+                if derivative == 'deltaPhase':
+                    delta_node = delta_phase_boldref
             elif derivative in native_derivatives:
                 # From the run's native space, in one step
                 deriv_space_wf = _init_resample_wf(
@@ -895,6 +973,10 @@ def init_single_run_wf(bold_file):
                 node, field = native_derivatives[derivative]
                 workflow.connect([(node, deriv_space_wf, [(field, 'inputnode.bold_minimal')])])
                 source = (deriv_space_wf, 'outputnode.bold')
+            elif derivative == 'deltaPhase':
+                # Computed in the space, from the complex data resampled there
+                delta_node = _init_delta_phase_space(space_plan)
+                source = (delta_node, 'out_file')
             else:
                 # From the BOLD reference space, where head motion and distortions
                 # have been corrected
@@ -926,6 +1008,26 @@ def init_single_run_wf(bold_file):
             )
             workflow.connect([(source[0], ds_deriv, [(source[1], 'in_file')])])
 
+            if delta_node is not None:
+                # The fraction of volumes near wrapping, a 3D map with no time axis
+                wrap_meta = {
+                    key: value
+                    for key, value in _sidecar('deltaPhaseWrap', space_plan).items()
+                    if key not in ('RepetitionTime', 'SliceTimingCorrected')
+                }
+                ds_wrap = pe.Node(
+                    DerivativesDataSink(
+                        desc='deltaPhaseWrap',
+                        part='phase',
+                        suffix='boldmap',
+                        compress=True,
+                        meta_dict=wrap_meta,
+                        **space_plan.entities,
+                    ),
+                    name=f'ds_deltaPhaseWrap_{slug}',
+                )
+                workflow.connect([(delta_node, ds_wrap, [('wrap_fraction', 'in_file')])])
+
     workflow.__desc__ = _run_description(
         denoise_method=config.workflow.thermal_denoise_method,
         slice_timing=stc.tzero if stc.apply else None,
@@ -937,6 +1039,7 @@ def init_single_run_wf(bold_file):
         # --unwrap would only control whether the unwrapped phase is written out.
         unwrap=True,
         laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
+        delta_phase=bool(config.workflow.delta_phase),
         spaces=[_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
     )
 
@@ -1153,11 +1256,13 @@ def _run_description(
     fieldmap=None,
     jacobian=False,
     stc_source=None,
+    delta_phase=False,
 ):
     """Methods boilerplate for the postprocessing of one run, one paragraph per step.
 
     ``slice_timing`` is the reference time of the slice-timing correction of the
     magnitude, in seconds, or ``None`` if it was not corrected.
+    ``delta_phase`` is whether the temporal phase change was computed.
 
     >>> text = _run_description(None, None, False, True, ['jolt'], ['MNI152NLin6Asym'])
     >>> 'ROMEO' in text and 'LayNii' in text and 'svht_denoise' not in text
@@ -1172,6 +1277,9 @@ def _run_description(
     >>> 'fieldmap auto00000' in sdc and 'Jacobian' in sdc
     True
     >>> '0.75s' in _run_description(None, 0.75, False, True, [], [], stc_source='sidecars')
+    True
+    >>> delta = _run_description(None, None, False, True, [], ['T1w'], delta_phase=True)
+    >>> 'complex division' in delta and 'chen2019phase' in delta and 'computed in each' in delta
     True
     """
     paragraphs = []
@@ -1240,6 +1348,17 @@ and correcting susceptibility distortions with the fieldmap {fieldmap} estimated
             f'{_oxford_join(names[d] for d in laynii)}.'
         )
 
+    if delta_phase:
+        paragraphs.append("""\
+The temporal phase change of each volume was extracted in the BOLD reference space by
+complex division [@chen2016phase; @chen2018perturbation]: the angle of the ratio of
+each volume to the middle steady-state volume [@chen2019phase], in radians,
+wrapped to [-pi, pi].
+The static phase of each voxel cancels in the ratio, and the phase change was not unwrapped.
+As the phase change is only a linear signal where it does not wrap, the fraction of the
+steady-state volumes of each voxel with a phase change above pi/2 in magnitude was
+also computed, to identify the voxels near wrapping or dominated by noise.""")
+
     if spaces:
         sdc = ', susceptibility distortion correction,' if fieldmap else ','
         resampling = f"""\
@@ -1249,6 +1368,11 @@ space in a single interpolation step with *nipost*, combining the head-motion{sd
 coregistration, and spatial normalization transforms estimated by *fMRIPrep*, as each
 space requires; derivatives computed in the BOLD reference space were resampled from
 there with the coregistration and spatial normalization transforms."""
+        if delta_phase and any(space != 'the BOLD reference space' for space in spaces):
+            resampling += """
+The phase change, which wraps, was not interpolated: it was computed in each
+space from the real and imaginary parts, resampled there in a single interpolation step."""
+
         if fieldmap:
             resampling += """
 The phase-derived maps were not modulated by the Jacobian of the distortion,

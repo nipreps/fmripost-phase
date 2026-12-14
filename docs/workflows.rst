@@ -161,6 +161,12 @@ so they are resampled to each output space in a single interpolation step,
 with the head-motion, fieldmap, coregistration, and normalization transforms.
 The phase regression outputs are computed in the BOLD reference space,
 and are resampled from there with the coregistration and normalization transforms.
+The temporal phase change (``--delta-phase``) is computed in the BOLD reference space
+from the phase of the resampled real and imaginary parts, so interpolation weights
+neighboring voxels by their magnitude (the division itself uses the phase alone).
+As it wraps, it is never interpolated: in every other output space, the real and imaginary
+parts are resampled from the run's original grid in a single interpolation step,
+and the phase change is computed there.
 CIFTI outputs (``--cifti-output``) are not implemented:
 fMRIPost-Phase cannot sample its derivatives on the cortical surface.
 
