@@ -402,13 +402,45 @@ def run_mask(mean_magnitude, affine, erode=1):
     return mask
 
 
-def temporal_mean(series, skip_vols=0, min_fraction=0.5, masks=None):
+def temporal_mean(
+    series,
+    skip_vols=0,
+    min_fraction=0.5,
+    masks=None,
+    trim=0.0,
+    exclude=None,
+    return_deviation=False,
+    chunk_size=4,
+):
     """Average a QSM series over its steady-state volumes, where each voxel is defined.
 
     A voxel is defined in a volume where it is within that volume's mask: ``masks`` (a
     series of the same shape, defined where above 0.5, as after interpolation), or the
     nonzero voxels without it. Each voxel is averaged over the volumes it is defined in,
     and is zero if it is defined in fewer than ``min_fraction`` of the volumes.
+
+    With ``trim``, the average is a trimmed mean: in each voxel, the lowest and highest
+    ``floor(trim * n)`` of its ``n`` values are left out, so that a few volumes with
+    artifacts (a reconstruction gone wrong, motion within a volume, corrupted slices)
+    do not bias it.
+
+    ``exclude`` (a boolean per volume of the whole series, such as the volumes with
+    too much head motion) leaves volumes out of the average, and out of the count that
+    ``min_fraction`` applies to.
+
+    The series is processed ``chunk_size`` slices (of its first axis) at a time, to
+    bound the memory the sorting takes.
+
+    Returns
+    -------
+    mean : :obj:`numpy.ndarray`
+        The average.
+    deviation : :obj:`numpy.ndarray`
+        With ``return_deviation``: for each steady-state volume, the root mean square
+        difference from the voxelwise median (of the volumes not excluded), over the
+        voxels that are averaged and defined in that volume (NaN if there are none):
+        a score of how much the volume stands out from the others. Excluded volumes are
+        scored too.
 
     Examples
     --------
@@ -418,29 +450,123 @@ def temporal_mean(series, skip_vols=0, min_fraction=0.5, masks=None):
     >>> masks = np.array([[[[1.0, 0.9, 0.2, 1.0]]], [[[1.0, 1.0, 1.0, 1.0]]]])
     >>> temporal_mean(series, skip_vols=1, masks=masks).ravel().tolist()
     [4.0, 0.6666666666666666]
+    >>> series = np.array([[[[1.0, 2.0, 3.0, 4.0, 100.0]]]])
+    >>> temporal_mean(series, trim=0.2).ravel().tolist()
+    [3.0]
+    >>> _, deviation = temporal_mean(series, trim=0.2, return_deviation=True)
+    >>> deviation.tolist()
+    [2.0, 1.0, 0.0, 1.0, 97.0]
+    >>> exclude = np.array([False, False, False, False, True])
+    >>> temporal_mean(series, exclude=exclude).ravel().tolist()
+    [2.5]
     """
-    series = np.asarray(series, dtype=float)[..., skip_vols:]
-    if series.shape[-1] == 0:
+    if not 0 <= trim < 0.5:
+        raise ValueError(f'trim must be in [0, 0.5), not {trim}.')
+
+    n_total = np.shape(series)[-1]
+    included = np.ones(n_total, dtype=bool)
+    if exclude is not None:
+        exclude = np.asarray(exclude, dtype=bool)
+        if exclude.shape != (n_total,):
+            raise ValueError(
+                f'exclude has {exclude.size} values, for a series of {n_total} volumes.'
+            )
+
+        included = ~exclude
+
+    included = included[skip_vols:]
+    series = np.asarray(series)[..., skip_vols:]
+    n_vols = series.shape[-1]
+    if n_vols == 0:
         raise ValueError('There are no steady-state volumes to average.')
 
-    if masks is None:
-        defined = series != 0
-    else:
-        masks = np.asarray(masks, dtype=float)[..., skip_vols:]
+    if not included.any():
+        raise ValueError('Every steady-state volume is excluded: there is nothing to average.')
+
+    if masks is not None:
+        masks = np.asarray(masks)[..., skip_vols:]
         if masks.shape != series.shape:
             raise ValueError(
                 f'The masks ({masks.shape}) do not match the series ({series.shape}).'
             )
 
-        defined = masks > 0.5
-
-    count = defined.sum(axis=-1)
     mean = np.zeros(series.shape[:-1])
-    # A voxel in no volume's mask stays zero, even with min_fraction=0
-    enough = (count > 0) & (count >= min_fraction * series.shape[-1])
-    total = np.where(defined, series, 0).sum(axis=-1)
-    mean[enough] = total[enough] / count[enough]
-    return mean
+    squares = np.zeros(n_vols)
+    counts = np.zeros(n_vols)
+    for first in range(0, series.shape[0], chunk_size):
+        chunk = np.asarray(series[first : first + chunk_size], dtype=float)
+        if masks is None:
+            in_mask = chunk != 0
+        else:
+            in_mask = np.asarray(masks[first : first + chunk_size], dtype=float) > 0.5
+
+        defined = in_mask & included
+        count = defined.sum(axis=-1)
+        # A voxel in no volume's mask stays zero, even with min_fraction=0
+        enough = (count > 0) & (count >= min_fraction * included.sum())
+
+        # The defined values of each voxel in order, then the undefined ones (NaN)
+        ordered = np.sort(np.where(defined, chunk, np.nan), axis=-1)
+        cumulative = np.concatenate(
+            [np.zeros((*ordered.shape[:-1], 1)), np.cumsum(np.nan_to_num(ordered), axis=-1)],
+            axis=-1,
+        )
+        cut = np.floor(trim * count).astype(int)
+
+        def at(values, index):
+            return np.take_along_axis(values, index[..., None], axis=-1)[..., 0]
+
+        total = at(cumulative, count - cut) - at(cumulative, cut)
+        kept = count - 2 * cut
+        chunk_mean = np.zeros(count.shape)
+        chunk_mean[enough] = total[enough] / kept[enough]
+        mean[first : first + chunk_size] = chunk_mean
+
+        if return_deviation:
+            last = np.maximum(count - 1, 0)
+            median = (at(ordered, last // 2) + at(ordered, (last + 1) // 2)) / 2
+            used = in_mask & enough[..., None]
+            difference = np.where(used, chunk - np.nan_to_num(median)[..., None], 0)
+            squares += (difference**2).reshape(-1, n_vols).sum(axis=0)
+            counts += used.reshape(-1, n_vols).sum(axis=0)
+
+    if not return_deviation:
+        return mean
+
+    with np.errstate(invalid='ignore', divide='ignore'):
+        deviation = np.sqrt(squares / counts)
+
+    return mean, deviation
+
+
+def robust_z(values):
+    """Robust z-scores: the distance from the median, in scaled median absolute deviations.
+
+    NaN values are left out of the median and returned as NaN. If the median absolute
+    deviation is zero (more than half of the values are equal), the scaled mean absolute
+    deviation is used instead; if it is zero too, every score is zero.
+
+    Examples
+    --------
+    >>> robust_z(np.array([1.0, 1.1, 0.9, 1.0, 5.0])).round(2).tolist()
+    [0.0, 0.67, -0.67, 0.0, 26.98]
+    >>> robust_z(np.array([1.0, 1.0, 1.0, 5.0])).round(2).tolist()
+    [0.0, 0.0, 0.0, 3.19]
+    """
+    values = np.asarray(values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return np.full(values.shape, np.nan)
+
+    median = np.median(finite)
+    scale = 1.4826 * np.median(np.abs(finite - median))
+    if scale == 0:
+        scale = 1.2533 * np.mean(np.abs(finite - median))
+
+    if scale == 0:
+        return np.where(np.isfinite(values), 0.0, np.nan)
+
+    return (values - median) / scale
 
 
 def phase_to_radians(phase):

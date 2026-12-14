@@ -13,6 +13,7 @@ from fmripost_phase.utils.qsm import (
     mflg_mask,
     noise_mask,
     phase_to_radians,
+    robust_z,
     smv_kernel,
     temporal_mean,
     to_reference,
@@ -562,6 +563,7 @@ def _distorted_box(tmp_path, pe_dir, hz=30):
     }
 
 
+@pytest.mark.filterwarnings('ignore:Reference space not set:UserWarning')
 @pytest.mark.parametrize('pe_dir', ['j', 'j-', 'i'])
 def test_mask_to_raw(tmp_path, pe_dir):
     """fMRIPrep's corrected mask is brought back onto the raw, distorted grid."""
@@ -584,6 +586,7 @@ def test_mask_to_raw(tmp_path, pe_dir):
     assert mismatch < 0.2 * (data['mask'] != data['box']).sum()
 
 
+@pytest.mark.filterwarnings('ignore:Reference space not set:UserWarning')
 def test_mask_to_raw_without_fieldmap(tmp_path):
     """Without a fieldmap, the mask is resampled to the raw grid, then eroded."""
     raw_affine = np.diag([3.0, 3.0, 3.0, 1.0])
@@ -606,3 +609,70 @@ def test_mask_to_raw_without_fieldmap(tmp_path):
         raw_mask = nb.load(result.outputs.out_file).get_fdata() > 0
         extent = tuple(int(n) for n in np.ptp(np.argwhere(raw_mask), axis=0) + 1)
         assert extent == expected
+
+
+def test_temporal_mean_trim_and_exclude():
+    """A trimmed mean resists outlying volumes, and excluded volumes are left out."""
+    rng = np.random.default_rng(0)
+    series = rng.normal(0.1, 0.01, (6, 5, 4, 40))
+    # Two volumes gone wrong
+    series[..., 7] += 1.0
+    series[..., 21] += 0.8
+    plain = temporal_mean(series)
+    trimmed, deviation = temporal_mean(series, trim=0.1, return_deviation=True)
+    assert np.abs(plain - 0.1).max() > 0.01
+    assert np.abs(trimmed - 0.1).max() < 0.01
+    scores = robust_z(deviation)
+    assert set(np.flatnonzero(scores > 5)) == {7, 21}
+
+    # Leaving the volumes out gives the mean of the others, and they are still scored
+    exclude = np.zeros(40, dtype=bool)
+    exclude[[7, 21]] = True
+    mean, deviation = temporal_mean(series, exclude=exclude, return_deviation=True)
+    np.testing.assert_allclose(mean, np.delete(series, [7, 21], axis=-1).mean(axis=-1))
+    assert set(np.flatnonzero(robust_z(deviation) > 5)) == {7, 21}
+
+    # The chunks give the same result as one pass
+    np.testing.assert_allclose(temporal_mean(series, trim=0.1, chunk_size=100), trimmed)
+    with pytest.raises(ValueError, match='Every steady-state volume is excluded'):
+        temporal_mean(series, exclude=np.ones(40, dtype=bool))
+
+    with pytest.raises(ValueError, match='trim must be'):
+        temporal_mean(series, trim=0.5)
+
+
+def test_qsm_temporal_mean_fd(tmp_path):
+    """Volumes with too much head motion are left out, and recorded in the metadata."""
+    rng = np.random.default_rng(0)
+    series = rng.normal(0.1, 0.01, (3, 3, 3, 6)).astype(np.float32)
+    series[..., 4] = 5.0
+    nb.Nifti1Image(series, np.eye(4)).to_filename(tmp_path / 'qsm.nii.gz')
+    confounds = tmp_path / 'confounds.tsv'
+    fd = ['n/a', '0.1', '0.9', '0.2', '0.7', '0.1']
+    confounds.write_text('framewise_displacement\tother\n' + ''.join(f'{v}\t0\n' for v in fd))
+    result = QSMTemporalMean(
+        in_file=str(tmp_path / 'qsm.nii.gz'),
+        skip_vols=1,
+        trim=0.0,
+        confounds_file=str(confounds),
+        fd_thresh=0.5,
+        metadata={'Units': 'ppm'},
+    ).run(cwd=tmp_path)
+    expected = series[..., [1, 3, 5]].mean(axis=-1)
+    np.testing.assert_allclose(nb.load(result.outputs.out_file).get_fdata(), expected, rtol=1e-5)
+    meta = result.outputs.out_meta
+    assert meta['Units'] == 'ppm'
+    assert meta['ExcludedVolumes'] == [2, 4]
+    assert meta['FramewiseDisplacementThreshold'] == 0.5
+    assert meta['TrimFraction'] == 0.0
+    assert len(meta['VolumeOutlierScores']) == 6
+    assert meta['VolumeOutlierScores'][0] is None
+    assert meta['VolumeOutlierScores'][4] > 5
+
+    confounds.write_text('other\n' + '0\n' * 6)
+    with pytest.raises(ValueError, match='no framewise_displacement'):
+        QSMTemporalMean(
+            in_file=str(tmp_path / 'qsm.nii.gz'),
+            confounds_file=str(confounds),
+            fd_thresh=0.5,
+        ).run(cwd=tmp_path)

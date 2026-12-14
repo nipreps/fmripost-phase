@@ -53,6 +53,7 @@ def phase_config(monkeypatch):
             'fqsm',
             'epi_qsm',
             'qsm_one_pass',
+            'fd_thresh',
             'respiration',
             'retroicor',
             'unwrap_phase',
@@ -252,6 +253,7 @@ def test_init_single_run_wf_qsm(phase_config):
     """fQSM is reconstructed in the native space and resampled; EPI-QSM averages it."""
     phase_config.workflow.fqsm = True
     phase_config.workflow.epi_qsm = True
+    phase_config.workflow.fd_thresh = 0.5
     phase_config.workflow.dummy_scans = 2
     _set_metadata(MagneticFieldStrength=3)
     run_wf = init_single_run_wf(_bold_file())
@@ -297,8 +299,13 @@ def test_init_single_run_wf_qsm(phase_config):
         assert ('volume_masks', 'inputnode.bold_minimal') in edge['connect']
         assert ds_epi.inputs.suffix == 'Chimap'
         assert not isinstance(ds_epi.inputs.desc, str)
-        assert 'RepetitionTime' not in ds_epi.inputs.meta_dict
-        assert 'Temporal mean' in ds_epi.inputs.meta_dict['Description']
+        # The sidecar comes from the average, with its trimming and outlier scores
+        assert 'RepetitionTime' not in qsm_mean.inputs.metadata
+        assert 'trimmed mean' in qsm_mean.inputs.metadata['Description']
+        edge = run_wf._graph.get_edge_data(qsm_mean, ds_epi)
+        assert ('out_meta', 'meta_dict') in edge['connect']
+        assert qsm_mean.inputs.fd_thresh == 0.5
+        assert qsm_mean.inputs.confounds_file.endswith('_desc-confounds_timeseries.tsv')
 
     # Resampled from the native space in one step, as an intensity would not be
     assert _resample(run_wf, 'fQSM_T1w_wf').inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')

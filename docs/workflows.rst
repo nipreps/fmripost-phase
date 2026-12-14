@@ -224,7 +224,8 @@ matrices. The inversion scales poorly with threads, so ``--omp-nthreads`` volume
 reconstructed at once, each on one thread (about 5.5 seconds per volume with 8 threads,
 for that matrix), with about 1 kB of memory per voxel for each of them.
 The susceptibility series is then resampled to each output space in a single
-interpolation step, and EPI-QSM is its temporal mean there. The mask of each volume is
+interpolation step, and EPI-QSM is its temporal (10% trimmed) mean there, without the
+volumes whose framewise displacement exceeds ``--fd-thresh``. The mask of each volume is
 resampled alike, and each voxel is averaged over the volumes whose resampled mask
 contains it (above 0.5), so that the zeros outside the masks, blurred by interpolation
 at their edges, are not averaged as susceptibility.

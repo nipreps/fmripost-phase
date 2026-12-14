@@ -690,15 +690,38 @@ class _QSMTemporalMeanInputSpec(BaseInterfaceInputSpec):
         usedefault=True,
         desc='Fraction of the volumes a voxel must be defined in to be averaged',
     )
+    trim = traits.Range(
+        0.0,
+        0.5,
+        value=0.1,
+        usedefault=True,
+        exclude_high=True,
+        desc='Fraction of the values of each voxel to leave out at each end (trimmed mean)',
+    )
+    confounds_file = File(
+        exists=True,
+        desc="fMRIPrep's confounds, with the framewise displacement, for fd_thresh",
+    )
+    fd_thresh = traits.Float(
+        desc='Leave out the volumes with a framewise displacement above this, in mm',
+    )
+    metadata = traits.Dict(usedefault=True, desc='Sidecar metadata, to add to')
 
 
 class _QSMTemporalMeanOutputSpec(TraitedSpec):
     out_file = File(exists=True, desc='Temporal mean susceptibility map, in ppm')
+    out_meta = traits.Dict(
+        desc='The metadata, with the trimming, the excluded volumes and outlier scores',
+    )
 
 
 class QSMTemporalMean(SimpleInterface):
     """Average a susceptibility series over its steady-state volumes (EPI-QSM).
 
+    The average is a voxelwise trimmed mean, without the volumes whose framewise
+    displacement exceeds ``fd_thresh``. Each steady-state volume is scored by how much
+    it differs from the voxelwise median, as a robust z-score, in the metadata
+    (``VolumeOutlierScores``, null for the non-steady-state volumes).
     See :func:`fmripost_phase.utils.qsm.temporal_mean`.
     """
 
@@ -706,19 +729,56 @@ class QSMTemporalMean(SimpleInterface):
     output_spec = _QSMTemporalMeanOutputSpec
 
     def _run_interface(self, runtime):
-        from fmripost_phase.utils.qsm import temporal_mean
+        from fmripost_phase.utils.qsm import robust_z, temporal_mean
 
         img = nb.load(self.inputs.in_file)
+        n_vols = img.shape[3]
+        skip_vols = self.inputs.skip_vols
         masks = None
         if isdefined(self.inputs.mask_file):
             masks = nb.load(self.inputs.mask_file).get_fdata(dtype=np.float32)
 
-        mean = temporal_mean(
+        metadata = {**self.inputs.metadata, 'TrimFraction': self.inputs.trim}
+        exclude = None
+        if isdefined(self.inputs.fd_thresh):
+            if not isdefined(self.inputs.confounds_file):
+                raise ValueError('fd_thresh needs the confounds_file.')
+
+            import pandas as pd
+
+            confounds = pd.read_table(self.inputs.confounds_file)
+            if 'framewise_displacement' not in confounds:
+                raise ValueError(
+                    f'{self.inputs.confounds_file} has no framewise_displacement column.'
+                )
+
+            fd = confounds['framewise_displacement'].to_numpy(dtype=float)
+            if fd.size != n_vols:
+                raise ValueError(
+                    f'{self.inputs.confounds_file} has {fd.size} rows, for {n_vols} volumes.'
+                )
+
+            # The first volume has no displacement (n/a), and is kept
+            exclude = np.nan_to_num(fd, nan=0.0) > self.inputs.fd_thresh
+            metadata['FramewiseDisplacementThreshold'] = self.inputs.fd_thresh
+            metadata['ExcludedVolumes'] = [
+                int(i) for i in np.flatnonzero(exclude) if i >= skip_vols
+            ]
+
+        mean, deviation = temporal_mean(
             img.get_fdata(dtype=np.float32),
-            skip_vols=self.inputs.skip_vols,
+            skip_vols=skip_vols,
             min_fraction=self.inputs.min_fraction,
             masks=masks,
+            trim=self.inputs.trim,
+            exclude=exclude,
+            return_deviation=True,
         )
+        scores = robust_z(deviation)
+        metadata['VolumeOutlierScores'] = [None] * skip_vols + [
+            None if not np.isfinite(score) else round(float(score), 3) for score in scores
+        ]
+        self._results['out_meta'] = metadata
         header = img.header.copy()
         header.set_data_shape(mean.shape)
         out_img = nb.Nifti1Image(mean.astype(np.float32), img.affine, header)

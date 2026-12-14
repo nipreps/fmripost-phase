@@ -288,6 +288,18 @@ def _build_parser(**kwargs):
         ),
     )
     g_phase.add_argument(
+        '--fd-thresh',
+        dest='fd_thresh',
+        type=float,
+        default=None,
+        metavar='MM',
+        help=(
+            'With --epi-qsm, leave out of the average the volumes whose framewise '
+            "displacement (from fMRIPrep's confounds) exceeds this threshold, in mm "
+            '(default: none are left out).'
+        ),
+    )
+    g_phase.add_argument(
         '--respiration',
         dest='respiration',
         action='store_true',
@@ -810,6 +822,13 @@ def parse_args(args=None, namespace=None):
             f'Cannot force and ignore {names} at the same time. '
             'Remove them from either the `--force` or the `--ignore` option.'
         )
+
+    if config.workflow.fd_thresh is not None:
+        if config.workflow.fd_thresh <= 0:
+            parser.error(f'--fd-thresh must be positive, not {config.workflow.fd_thresh}.')
+
+        if not config.workflow.epi_qsm:
+            parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm.')
 
     if not config.execution.notrack:
         import importlib.util

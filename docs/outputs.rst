@@ -181,7 +181,16 @@ nor a ``part`` entity. The fQSM series is 4D (``Chimap`` is otherwise a 3D map),
 and keeps the non-steady-state volumes, as the other outputs do.
 EPI-QSM averages the steady-state volumes, in each voxel over the volumes whose mask
 (resampled with the series) contains it, and is zero in voxels within fewer than half of
-the volume masks. In the fQSM series, voxels outside a volume's mask are zero before
+the volume masks. The average is a 10% trimmed mean: the lowest and highest 10% of the
+values of each voxel are left out, so that a few volumes with artifacts (a failed
+reconstruction, motion within a volume, corrupted slices) do not bias it.
+With ``--fd-thresh``, the volumes whose framewise displacement (from fMRIPrep's
+confounds) exceeds the threshold, in mm, are left out of the average; their indices
+(counting from 0) are listed in the sidecar's ``ExcludedVolumes``.
+The sidecar's ``VolumeOutlierScores`` scores how much each steady-state volume differs
+from the others (the robust z-score of its root mean square difference from the
+voxelwise median, null for the non-steady-state volumes): volumes with high scores are
+worth inspecting in the fQSM series. In the fQSM series, voxels outside a volume's mask are zero before
 resampling, and blend with their neighbors at the mask's edge after it.
 The sidecars give the echo times and field strength the maps were reconstructed with.
 The susceptibility is not referenced to any region: subtract the mean of a reference

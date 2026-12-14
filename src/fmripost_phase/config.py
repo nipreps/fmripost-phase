@@ -605,6 +605,8 @@ class workflow(_Config):
     qsm_one_pass = False
     """Invert each volume once, without filling the holes of its mask from a second
     inversion (two-pass masking)."""
+    fd_thresh = None
+    """Leave the volumes with a framewise displacement above this (mm) out of EPI-QSM."""
     respiration = None
     """Estimate the respiratory waveform from the phase data (multiband data only)."""
     thermal_denoise_method = None

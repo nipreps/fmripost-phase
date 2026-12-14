@@ -956,9 +956,11 @@ def init_single_run_wf(bold_file):
         },
         'EPIQSM': {
             'Description': (
-                'Temporal mean of the magnetic susceptibility of the steady-state volumes '
-                '(EPI-QSM), averaged where each voxel was within the volume masks, and not '
-                'referenced to any region.'
+                'Temporal 10% trimmed mean of the magnetic susceptibility of the '
+                'steady-state volumes (EPI-QSM), averaged where each voxel was within the '
+                'volume masks, and not referenced to any region. VolumeOutlierScores gives '
+                'the robust z-score of the root mean square difference of each volume from '
+                'the voxelwise median.'
             ),
             'Units': 'ppm',
         },
@@ -1046,6 +1048,15 @@ def init_single_run_wf(bold_file):
                 (boldref_buffer, deriv_carpetplot_wf, [(derivative, 'inputnode.bold')]),
             ])  # fmt:skip
 
+    # Volumes with more head motion than --fd-thresh are left out of EPI-QSM
+    fd_thresh = config.workflow.fd_thresh if qsm and config.workflow.epi_qsm else None
+    if fd_thresh is not None and not run_inputs.confounds:
+        warn_or_raise(
+            f"--fd-thresh was requested, but fMRIPrep's confounds of {bold_file} were not "
+            'found, so no volume is left out of EPI-QSM for head motion.'
+        )
+        fd_thresh = None
+
     # Write out the derivatives in every output space
     for space_plan in plan.outputs:
         slug = space_slug(space_plan)
@@ -1098,20 +1109,24 @@ def init_single_run_wf(bold_file):
                     processing if space_plan.kind == 'func' else space_plan,
                     jacobian=False,
                 )
-                qsm_mean = pe.Node(
-                    QSMTemporalMean(skip_vols=skip_vols),
-                    name=f'qsm_mean_{slug}',
-                    mem_gb=mem_gb['resampled'] * 4,
-                )
                 epi_meta = {
                     key: value
                     for key, value in _sidecar('EPIQSM', space_plan).items()
                     if key not in ('RepetitionTime', 'SliceTimingCorrected')
                 }
+                # A trimmed mean, without the volumes with too much head motion
+                qsm_mean = pe.Node(
+                    QSMTemporalMean(skip_vols=skip_vols, metadata=epi_meta),
+                    name=f'qsm_mean_{slug}',
+                    mem_gb=mem_gb['resampled'] * 4,
+                )
+                if fd_thresh is not None:
+                    qsm_mean.inputs.fd_thresh = fd_thresh
+                    qsm_mean.inputs.confounds_file = run_inputs.confounds
+
                 ds_epi_qsm = pe.Node(
                     DerivativesDataSink(
                         compress=True,
-                        meta_dict=epi_meta,
                         **space_plan.entities,
                         **derivative_metadata['fQSM'],
                     ),
@@ -1121,7 +1136,7 @@ def init_single_run_wf(bold_file):
                     (qsm_series, masks_space_wf, [('volume_masks', 'inputnode.bold_minimal')]),
                     (source[0], qsm_mean, [(source[1], 'in_file')]),
                     (masks_space_wf, qsm_mean, [('outputnode.bold', 'mask_file')]),
-                    (qsm_mean, ds_epi_qsm, [('out_file', 'in_file')]),
+                    (qsm_mean, ds_epi_qsm, [('out_file', 'in_file'), ('out_meta', 'meta_dict')]),
                 ])  # fmt:skip
 
             if derivative not in written:
@@ -1178,6 +1193,7 @@ def init_single_run_wf(bold_file):
                 'fqsm': bool(config.workflow.fqsm),
                 'epi_qsm': bool(config.workflow.epi_qsm),
                 'fieldmap': bool(run_inputs.fmap_id),
+                'fd_thresh': fd_thresh,
             }
             if qsm
             else None
@@ -1605,7 +1621,7 @@ as they do not measure signal intensity."""
     return '\n' + '\n\n'.join(paragraphs) + '\n\n'
 
 
-def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm, fieldmap=False):
+def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm, fieldmap=False, fd_thresh=None):
     """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM)."""
     if fieldmap:
         mask = (
@@ -1655,10 +1671,14 @@ The susceptibility, in ppm, was not referenced to any region."""
     if epi_qsm:
         what = 'Besides the susceptibility series (fQSM), ' if fqsm else ''
         text += f"""
-{what}EPI-QSM was computed in each output space as the temporal mean of the susceptibility
-of the steady-state volumes, in each voxel over the volumes whose mask (resampled with
-the series) contained it, and only in the voxels within at least half of the volume
-masks."""
+{what}EPI-QSM was computed in each output space as the temporal 10% trimmed mean of the
+susceptibility of the steady-state volumes (leaving out the lowest and highest 10% of the
+values of each voxel), in each voxel over the volumes whose mask (resampled with the
+series) contained it, and only in the voxels within at least half of the volume masks."""
+        if fd_thresh is not None:
+            text += f"""
+Volumes with a framewise displacement [@power_fd_dvars] above {fd_thresh} mm were left out
+of the average."""
 
     return text
 
