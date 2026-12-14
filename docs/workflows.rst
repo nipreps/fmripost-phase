@@ -186,7 +186,7 @@ The echoes of a multi-echo run are combined, so the maps are built once per run,
 workflow of its first echo, from the raw magnitude and phase of every echo
 (without thermal denoising). The BOLD metadata must give ``MagneticFieldStrength``.
 The phase of every echo is converted to radians with the same, fixed scale: it must be in
-radians already, or in Siemens units, [-4096, 4096] (usually stored as unsigned integers
+radians already, or in Siemens units, [-4096, 4095] (usually stored as unsigned integers
 with a scale factor and offset in the NIfTI header); otherwise, the workflow stops with
 an error. All echoes must share one grid.
 Without ``SliceEncodingDirection`` in the metadata, the slices are assumed to be along

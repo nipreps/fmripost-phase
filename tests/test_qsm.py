@@ -473,6 +473,10 @@ def test_phase_to_radians():
         # Degrees: not integers, and spanning less than half the 12-bit range
         phase_scale(np.array([-179.5, 0.5, 179.5]))
 
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        # Beyond the 12-bit range
+        phase_scale(np.array([-4096, 4096]))
+
 
 def test_mask_follows_head_motion():
     """A mask moves to where the head is in a volume, and back to the reference."""

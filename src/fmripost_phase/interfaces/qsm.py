@@ -294,7 +294,7 @@ class _QSMSeriesInputSpec(BaseInterfaceInputSpec):
         minlen=1,
         desc=(
             'Raw wrapped phase series of each echo, matching the magnitude, in radians or '
-            'in Siemens units ([-4096, 4096], often stored as uint16 with a scale factor)'
+            'in Siemens units ([-4096, 4095], often stored as uint16 with a scale factor)'
         ),
     )
     echo_times = traits.List(

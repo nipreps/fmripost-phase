@@ -579,7 +579,7 @@ def phase_scale(*echoes):
     from the units of the data of all the echoes together, not from the range of each:
 
     - data within [-pi, pi] or [0, 2 pi] are already in radians;
-    - data within [-4096, 4096] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
+    - data within [-4096, 4095] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
       by pi / 4096, if every echo is integers or spans more than half of that range.
       Data stored with a NIfTI scale factor are not integers, but still span the range
       (data in radians or degrees cannot).
@@ -635,12 +635,12 @@ def phase_scale(*echoes):
     ):
         return 1.0
 
-    if low >= -4096 - tolerance and high <= 4096 + tolerance and twelve_bit:
+    if low >= -4096 and high <= 4095 and twelve_bit:
         return np.pi / 4096
 
     raise ValueError(
         f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: they must be '
-        'in radians, or in [-4096, 4096] (each echo integers, or spanning more than half '
+        'in radians, or in [-4096, 4095] (each echo integers, or spanning more than half '
         'that range).'
     )
 
