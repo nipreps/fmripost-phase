@@ -161,6 +161,44 @@ Interpolation therefore weights neighboring voxels by their magnitude.
 [Chen2019]_ realigned the phase with the magnitude's head-motion parameters before
 the division, without stating how the phase was interpolated.
 
+**Susceptibility maps (fQSM and EPI-QSM)**.
+With ``--fqsm``, a quantitative susceptibility map is reconstructed from every volume
+(functional QSM); with ``--epi-qsm``, the temporal mean of these maps is written
+(EPI-QSM). Both are in ppm, and stored in the ``func/`` subfolder::
+
+  sub-<label>/
+    func/
+      # If --fqsm is enabled
+      <source_entities>[_space-<label>]_desc-fQSM_Chimap.nii.gz
+      <source_entities>[_space-<label>]_desc-fQSM_Chimap.json
+
+      # If --epi-qsm is enabled
+      <source_entities>[_space-<label>]_Chimap.nii.gz
+      <source_entities>[_space-<label>]_Chimap.json
+
+The echoes of a multi-echo run are combined, so these outputs have neither an ``echo``
+nor a ``part`` entity. The fQSM series is 4D (``Chimap`` is otherwise a 3D map),
+and keeps the non-steady-state volumes, as the other outputs do.
+EPI-QSM averages the steady-state volumes, in each voxel over the volumes whose mask
+(resampled with the series) contains it, and is zero in voxels within fewer than half of
+the volume masks. The average is a 10% trimmed mean: the lowest and highest 10% of the
+values of each voxel are left out, so that a few volumes with artifacts (a failed
+reconstruction, motion within a volume, corrupted slices) do not bias it.
+With ``--fd-thresh``, the volumes whose framewise displacement (from fMRIPrep's
+confounds) exceeds the threshold, in mm, are left out of the average; their indices
+(counting from 0) are listed in the sidecar's ``ExcludedVolumes``.
+The sidecar's ``VolumeOutlierScores`` scores how much each steady-state volume differs
+from the others (the robust z-score of its root mean square difference from the
+voxelwise median, null for the non-steady-state volumes): volumes with high scores are
+worth inspecting in the fQSM series. In the fQSM series, voxels outside a volume's mask are zero before
+resampling, and blend with their neighbors at the mask's edge after it.
+The sidecars give the echo times and field strength the maps were reconstructed with.
+The susceptibility is not referenced to any region: subtract the mean of a reference
+region (for example, cerebrospinal fluid) before comparing absolute values across runs.
+Within a run, fQSM is analyzed like a BOLD series, and a positive BOLD response is
+expected to appear as a negative susceptibility change [Lancione2021]_.
+See :ref:`workflows_qsm` for how the maps are reconstructed.
+
 **Complex-ICA derivatives**.
 GIFT complex ICA (``--gift-dimensionality``) is not implemented yet,
 and the workflow stops with an error if it is requested.
@@ -184,6 +222,8 @@ an accompanying *confounds* file will be generated.
 *fMRIPost-Phase* outputs a set of confounds that can be used to denoise the data.
 These are stored in a TSV file (``desc-confounds_timeseries.tsv``) and a JSON file
 (``desc-confounds_timeseries.json``) that contains metadata about the confounds.
+Each echo of a multi-echo run is postprocessed on its own, so each echo has its own
+confounds file, with the run's ``echo`` entity.
 
 Confounds_ are saved as a :abbr:`TSV (tab-separated value)` file::
 
@@ -231,3 +271,8 @@ References
    balance of rest brain functional connectivity than magnitude fMRI.
    *Frontiers in Neuroscience* 13:204.
    doi:`10.3389/fnins.2019.00204 <https://doi.org/10.3389/fnins.2019.00204>`_
+.. [Lancione2021] Lancione M, Costagli M, Handjaras G, Tosetti M, Ricciardi E,
+   Pietrini P, Cecchetti L (2021). Complementing canonical fMRI with functional
+   Quantitative Susceptibility Mapping (fQSM) in modern neuroimaging research.
+   *NeuroImage* 244:118574.
+   doi:`10.1016/j.neuroimage.2021.118574 <https://doi.org/10.1016/j.neuroimage.2021.118574>`_

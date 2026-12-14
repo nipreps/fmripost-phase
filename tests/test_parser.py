@@ -75,6 +75,39 @@ def test_delta_phase(tmp_path):
         _parse(tmp_path, '--delta-phase-reference', 'mean')
 
 
+def test_qsm_options(tmp_path):
+    """fQSM and EPI-QSM are opt-in, with two-pass masking unless --qsm-one-pass."""
+    opts = _parse(tmp_path)
+    assert opts.fqsm is False
+    assert opts.epi_qsm is False
+    assert opts.qsm_one_pass is False
+    opts = _parse(tmp_path, '--fqsm', '--epi-qsm', '--qsm-one-pass')
+    assert opts.fqsm is True
+    assert opts.epi_qsm is True
+    assert opts.qsm_one_pass is True
+
+
+def test_fd_thresh(tmp_path):
+    assert _parse(tmp_path).fd_thresh is None
+    assert _parse(tmp_path, '--epi-qsm', '--fd-thresh', '0.5').fd_thresh == 0.5
+
+
+@pytest.mark.parametrize(
+    ('args', 'message'),
+    [
+        (['--fd-thresh', '0.5'], 'add --epi-qsm'),
+        (['--epi-qsm', '--fd-thresh', '0'], 'finite, positive'),
+        (['--epi-qsm', '--fd-thresh', 'nan'], 'finite, positive'),
+        (['--epi-qsm', '--fd-thresh', 'inf'], 'finite, positive'),
+    ],
+)
+def test_fd_thresh_checks(tmp_path, restore_config, capsys, args, message):
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, *args)
+
+    assert message in capsys.readouterr().err
+
+
 def test_unwrap(tmp_path):
     """--unwrap is accepted; building the workflow refuses it (not implemented yet)."""
     assert _parse(tmp_path).unwrap_phase is False

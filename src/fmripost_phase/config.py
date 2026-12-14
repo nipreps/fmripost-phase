@@ -598,6 +598,15 @@ class workflow(_Config):
     delta_phase = None
     """Calculate and output the temporal phase change (delta phi) relative to the middle
     steady-state volume, by complex division."""
+    fqsm = None
+    """Reconstruct a susceptibility map from every volume, and output the series (fQSM)."""
+    epi_qsm = None
+    """Output the temporal mean of the per-volume susceptibility maps (EPI-QSM)."""
+    qsm_one_pass = False
+    """Invert each volume once, without filling the holes of its mask from a second
+    inversion (two-pass masking)."""
+    fd_thresh = None
+    """Leave the volumes with a framewise displacement above this (mm) out of EPI-QSM."""
     respiration = None
     """Estimate the respiratory waveform from the phase data (multiband data only)."""
     thermal_denoise_method = None

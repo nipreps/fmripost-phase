@@ -81,7 +81,8 @@ class RunInputs:
     preproc: dict = dataclasses.field(default_factory=dict)
     #: Anatomical-to-template transforms, keyed by template (cohort-sanitized)
     anat2std: dict = dataclasses.field(default_factory=dict)
-    #: Anatomical images from nipost's ``anat`` spec (``dseg``, ``t1w_preproc``, ...)
+    #: Anatomical images from nipost's ``anat`` spec (``dseg``, ``t1w_preproc``, ...),
+    #: and FreeSurfer's segmentation (``aseg``) if fMRIPrep ran FreeSurfer
     anat: dict = dataclasses.field(default_factory=dict)
     #: fMRIPrep's CIFTI dense time series, at the requested grayordinate density
     cifti: str | None = None
@@ -608,14 +609,16 @@ def _query_anat(fmriprep_dir: Path, entities: dict, templates: list[str]) -> dic
         fmriprep_dir,
         spec={
             'images': _nipost_spec('anat')['images'],
+            'anat_extra': _pipeline_spec()['anat_extra'],
             'anat_transforms': _pipeline_spec()['anat_transforms'],
         },
         entities=entities,
         params={'space': templates},
     )
     out = {}
-    if anat['images']:
-        out['anat'] = anat['images']
+    images = {**anat['images'], **anat['anat_extra']}
+    if images:
+        out['anat'] = images
 
     anat2std = {
         template: found['forward']

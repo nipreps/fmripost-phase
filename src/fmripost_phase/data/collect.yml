@@ -56,6 +56,18 @@ func:
           extension: .json
       multi: true
 
+# Anatomical images beyond nipost's bundled "anat" spec: FreeSurfer's segmentation,
+# which fMRIPrep writes when it runs FreeSurfer (for the EPI-QSM reportlet)
+anat_extra:
+  queries:
+    aseg:
+      entities:
+        - datatype: anat
+          space: null
+          desc: aseg
+          suffix: dseg
+          extension: [.nii.gz, .nii]
+
 # Anatomical-to-template transforms. nipost's bundled "anat" spec only matches
 # from-T1w, while fMRIPrep may also write from-anat or from-T2w.
 anat_transforms:

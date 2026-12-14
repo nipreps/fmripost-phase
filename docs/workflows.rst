@@ -167,8 +167,69 @@ neighboring voxels by their magnitude (the division itself uses the phase alone)
 As it wraps, it is never interpolated: in every other output space, the real and imaginary
 parts are resampled from the run's original grid in a single interpolation step,
 and the phase change is computed there.
+The susceptibility maps (``--fqsm``, ``--epi-qsm``) are reconstructed in the run's original
+grid, and resampled like the phase jolt, jump, and Laplacian (see :ref:`workflows_qsm`).
 CIFTI outputs (``--cifti-output``) are not implemented:
 fMRIPost-Phase cannot sample its derivatives on the cortical surface.
+
+
+.. _workflows_qsm:
+
+*************************************
+Quantitative Susceptibility Mapping
+*************************************
+
+With ``--fqsm`` or ``--epi-qsm``, a quantitative susceptibility map is reconstructed from
+every volume of a run, with QSMxT and fMRIPost-Phase's own steps, following the multi-echo
+EPI-QSM pipeline of Kiersnowski et al. (2025, doi:10.1002/mrm.30267).
+The echoes of a multi-echo run are combined, so the maps are built once per run, in the
+workflow of its first echo, from the raw magnitude and phase of every echo
+(without thermal denoising). The BOLD metadata must give ``MagneticFieldStrength``.
+The phase of every echo is converted to radians with the same, fixed scale: it must be in
+radians already, or in Siemens units, [-4096, 4095] (usually stored as unsigned integers
+with a scale factor and offset in the NIfTI header); otherwise, the workflow stops with
+an error. All echoes must share one grid.
+Without ``SliceEncodingDirection`` in the metadata, the slices are assumed to be along
+the image's third axis, with a warning (an error with ``--error-on-warnings``).
+
+Each volume is reconstructed in the run's original grid, before head-motion correction,
+so that its slices are the acquired slices, and B0 has its direction in the scanner
+(the voxel axes may be oblique to it):
+
+1. **Field map**, with ``qsmxt fieldmap laplacian``: Laplacian phase unwrapping and, with
+   several evenly spaced echoes, a nonlinear fit of the complex data, which also gives
+   the noise of the field. With one echo, the field is the unwrapped phase divided by the
+   echo time, and the noise is the inverse of the magnitude. Kiersnowski et al. found
+   single-echo EPI-QSM unreliable at high acceleration factors: multi-echo data are
+   strongly preferred.
+2. **Background field removal**: 2D V-SHARP with discs in the slice planes (along the
+   ``SliceEncodingDirection``), which also removes phase offsets that change from slice
+   to slice in 2D EPI, then 3D V-SHARP, both with kernel radii from 20 mm down, then
+   projection onto dipole fields (``qsmxt bgremove pdf``).
+3. **Masks**: fMRIPrep's brain mask is brought onto the raw grid and eroded by one voxel.
+   If fMRIPrep corrected the run's distortions with a fieldmap, its mask is on the
+   corrected BOLD reference, so it is moved back into the distorted raw space, by
+   inverting the mapping of the distortion correction (resampled as fMRIPrep resamples
+   the BOLD series). The mask is moved with the head into each volume with the inverse
+   of fMRIPrep's head-motion transform, and restricted to the voxels whose inverse noise
+   is at least its mean over the field of view, and whose local field gradient is at
+   most 13 standard deviations above its geometric mean.
+4. **Dipole inversion**: nonlinear total variation (FANSI, ``qsmxt invert fansi``,
+   regularization 2e-4, unit weights). With two-pass masking (the default), the inversion
+   is repeated with the holes of the mask filled, and fills them.
+   ``--qsm-one-pass`` leaves them empty, and about halves the time of the inversion.
+
+The reconstruction takes far longer than the other derivatives: about 25 seconds of
+computation per volume with a 96 x 96 x 64 matrix and 3 echoes, more with larger
+matrices. The inversion scales poorly with threads, so ``--omp-nthreads`` volumes are
+reconstructed at once, each on one thread (about 5.5 seconds per volume with 8 threads,
+for that matrix), with about 1 kB of memory per voxel for each of them.
+The susceptibility series is then resampled to each output space in a single
+interpolation step, and EPI-QSM is its temporal (10% trimmed) mean there, without the
+volumes whose framewise displacement exceeds ``--fd-thresh``. The mask of each volume is
+resampled alike, and each voxel is averaged over the volumes whose resampled mask
+contains it (above 0.5), so that the zeros outside the masks, blurred by interpolation
+at their edges, are not averaged as susceptibility.
 
 
 *********

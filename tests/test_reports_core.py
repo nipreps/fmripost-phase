@@ -127,3 +127,19 @@ def test_generate_reports_keeps_subject_label(tmp_path, monkeypatch):
         'sub-s01_ses-a_func.html',
         'sub-s01_ses-b_func.html',
     ]
+
+
+def test_reports_spec_qsm():
+    """The fQSM carpet plot and the EPI-QSM reportlet are in the functional reports."""
+    import yaml
+
+    for spec in ('reports-spec.yml', 'reports-spec-func.yml'):
+        sections = yaml.safe_load(data.load(spec).read_text())['sections']
+        descs = [
+            reportlet['bids']['desc']
+            for section in sections
+            for reportlet in section.get('reportlets', [])
+            if 'bids' in reportlet
+        ]
+        assert 'fQSMCarpetplot' in descs, spec
+        assert 'EPIQSM' in descs, spec

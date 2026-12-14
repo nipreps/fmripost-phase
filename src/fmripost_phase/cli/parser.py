@@ -253,6 +253,53 @@ def _build_parser(**kwargs):
         ),
     )
     g_phase.add_argument(
+        '--fqsm',
+        dest='fqsm',
+        action='store_true',
+        default=False,
+        help=(
+            'Reconstruct a quantitative susceptibility map (QSM) from every volume, with QSMxT, '
+            'and output the susceptibility time series (functional QSM), in ppm. '
+            'The echoes of a multi-echo run are combined. '
+            'This needs MagneticFieldStrength in the BOLD metadata, and takes far longer '
+            'than the other derivatives.'
+        ),
+    )
+    g_phase.add_argument(
+        '--epi-qsm',
+        dest='epi_qsm',
+        action='store_true',
+        default=False,
+        help=(
+            'Output the temporal mean of the susceptibility maps of the steady-state volumes '
+            '(EPI-QSM), in ppm. It is computed from the same per-volume reconstructions '
+            'as --fqsm.'
+        ),
+    )
+    g_phase.add_argument(
+        '--qsm-one-pass',
+        dest='qsm_one_pass',
+        action='store_true',
+        default=False,
+        help=(
+            'Invert each volume once, with the mask without its noisy or steep voxels, '
+            'leaving them empty, instead of filling them from a second inversion '
+            '(two-pass masking). This about halves the time of the dipole inversion.'
+        ),
+    )
+    g_phase.add_argument(
+        '--fd-thresh',
+        dest='fd_thresh',
+        type=float,
+        default=None,
+        metavar='MM',
+        help=(
+            'With --epi-qsm, leave out of the average the volumes whose framewise '
+            "displacement (from fMRIPrep's confounds) exceeds this threshold, in mm "
+            '(default: none are left out).'
+        ),
+    )
+    g_phase.add_argument(
         '--respiration',
         dest='respiration',
         action='store_true',
@@ -775,6 +822,17 @@ def parse_args(args=None, namespace=None):
             f'Cannot force and ignore {names} at the same time. '
             'Remove them from either the `--force` or the `--ignore` option.'
         )
+
+    if config.workflow.fd_thresh is not None:
+        import math
+
+        if not (math.isfinite(config.workflow.fd_thresh) and config.workflow.fd_thresh > 0):
+            parser.error(
+                f'--fd-thresh must be a finite, positive number, not {config.workflow.fd_thresh}.'
+            )
+
+        if not config.workflow.epi_qsm:
+            parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm.')
 
     if not config.execution.notrack:
         import importlib.util

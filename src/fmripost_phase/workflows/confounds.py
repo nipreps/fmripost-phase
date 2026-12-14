@@ -64,7 +64,6 @@ def init_bold_confs_wf(
     XXX: What about tissue time series from the jolt and/or jump files?
     """
     from fmriprep.interfaces.confounds import FilterDropped
-    from fmriprep.utils.bids import dismiss_echo
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -80,6 +79,8 @@ def init_bold_confs_wf(
 
     workflow = Workflow(name=name)
     workflow.__desc__ = """\
+### Confounds
+
 HighCor confounds [@highcor] were calculated from the magnitude and phase data in BOLD
 reference space (resampled through their real and imaginary parts, with the phase then
 unwrapped in space), after the removal of non-steady-state volumes.
@@ -99,7 +100,7 @@ The mean phase within the selected voxels was also extracted.
         retained = 'All of the components were retained.'
     else:
         retained = (
-            'The components needed to explain 80% of the variance were retained, as in the '
+            'The components needed to explain 80% of the variance were retained, as in the\n'
             f'original method, up to a maximum of {MAX_COMPONENTS} components.'
         )
 
@@ -202,9 +203,10 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
         merge_metadata.inputs.second = {}
 
     # Generate reportlet (ROIs)
+    # The HighCor figures keep the echo entity: each echo is postprocessed on its own
     rois_plot = pe.Node(HighCorROIPlot(), name='rois_plot', mem_gb=mem_gb)
     ds_report_bold_rois = pe.Node(
-        DerivativesDataSink(desc='rois', datatype='figures', dismiss_entities=dismiss_echo()),
+        DerivativesDataSink(desc='rois', datatype='figures'),
         name='ds_report_bold_rois',
         run_without_submitting=True,
         mem_gb=DEFAULT_MEMORY_MIN_GB,
@@ -216,7 +218,6 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
         DerivativesDataSink(
             desc='highcorvar',
             datatype='figures',
-            dismiss_entities=dismiss_echo(),
         ),
         name='ds_report_highcor',
         run_without_submitting=True,
@@ -310,6 +311,7 @@ def init_carpetplot_wf(
     mem_gb: float,
     metadata: dict,
     name: str = 'bold_carpet_wf',
+    per_run: bool = False,
 ):
     """Build a workflow to generate *carpet* plots.
 
@@ -327,6 +329,9 @@ def init_carpetplot_wf(
         BIDS metadata for BOLD file
     name : :obj:`str`
         Name of workflow (default: ``bold_carpet_wf``)
+    per_run : :obj:`bool`
+        Whether the plotted series belongs to the whole run (as fQSM, from every echo),
+        rather than to one echo: its figure is then named without the echo entity.
 
     Inputs
     ------
@@ -404,7 +409,7 @@ def init_carpetplot_wf(
         DerivativesDataSink(
             datatype='figures',
             extension='svg',
-            dismiss_entities=('echo', 'den', 'res'),
+            dismiss_entities=('echo', 'den', 'res') if per_run else ('den', 'res'),
         ),
         name='ds_report_bold_conf',
         run_without_submitting=True,
