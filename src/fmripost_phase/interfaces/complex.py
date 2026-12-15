@@ -184,8 +184,9 @@ class PhaseToRadians(SimpleInterface):
     """Convert the raw phase of every echo of a run to radians, with one scale.
 
     The scale comes from the units of all the echoes together
-    (:func:`~fmripost_phase.utils.qsm.phase_scale`): data in radians are kept, and
-    12-bit data (Siemens, -4096 to 4095) are scaled by pi / 4096. Every echo is
+    (:func:`~fmripost_phase.utils.qsm.phase_scale`): data in radians are kept,
+    12-bit data (Siemens, -4096 to 4095) are scaled by pi / 4096, and unsigned 12-bit
+    integers (0 to 4095) by 2 pi / 4096. Every echo is
     converted alike, so the phase differences between echoes, which the joint
     unwrapping fits over the echo times, are kept. The result is wrapped into
     [-pi, pi). Phase data in other units raise an error.

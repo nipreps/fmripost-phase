@@ -636,7 +636,7 @@ def test_init_run_wf_single_echo(phase_config):
 
 
 def test_init_run_wf_multi_echo(phase_config, tmp_path):
-    """The echoes of a run are unwrapped jointly with warpkit, in the BOLD reference."""
+    """The echoes of a run are wired to warpkit, in the BOLD reference (graph only)."""
     func_dir = _write_multi_echo_raw(tmp_path / 'raw')
     config.execution.bids_dir = tmp_path / 'raw'
     _reset_layout()

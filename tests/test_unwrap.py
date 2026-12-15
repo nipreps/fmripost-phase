@@ -1,5 +1,7 @@
 """Tests for phase unwrapping over time."""
 
+import shutil
+
 import nibabel as nb
 import numpy as np
 import pytest
@@ -120,3 +122,69 @@ def test_narrow_phase_ranges(tmp_path):
     assert [path for path, _ in result] == [paths[1]]
     assert result[0][1] == pytest.approx(np.pi, abs=0.01)
     assert narrow_phase_ranges(paths, min_fraction=0.4) == []
+
+
+@pytest.mark.skipif(
+    shutil.which('wk-unwrap-phase') is None,
+    reason='warpkit (wk-unwrap-phase) is not installed',
+)
+def test_init_unwrap_wf_multi_echo_runs_warpkit(tmp_path, monkeypatch):
+    """The multi-echo unwrapping stage runs warpkit and returns each echo unwrapped."""
+    from types import SimpleNamespace
+
+    from fmripost_phase import config
+    from fmripost_phase.workflows.base import init_unwrap_wf
+
+    # Set by config.nipype.init() in a real run
+    monkeypatch.setattr(config.nipype, 'omp_nthreads', 2)
+
+    shape, n_volumes = (24, 24, 12), 3
+    echo_times = (0.015, 0.030, 0.045)
+    x, y, z = np.meshgrid(*(np.linspace(-1, 1, n) for n in shape), indexing='ij')
+    head = x**2 + y**2 + (z / 0.8) ** 2 < 0.7
+    # A smooth field (Hz) that wraps the phase several times by the last echo
+    field = 40 * x + 25 * y**2 - 15 * z
+    rng = np.random.default_rng(0)
+
+    echoes, magnitude_files, phase_files, true_phases = [], [], [], []
+    for i_echo, te in enumerate(echo_times, start=1):
+        true_phase = 2 * np.pi * field * te
+        magnitude = np.where(head, 1000.0 * np.exp(-te / 0.05), 20.0)
+        magnitude = np.repeat(magnitude[..., np.newaxis], n_volumes, axis=-1)
+        # Noise outside the head covers the whole circle, as in real data
+        noise = rng.uniform(-np.pi, np.pi, size=(*shape, n_volumes))
+        phase = np.where(head[..., np.newaxis], true_phase[..., np.newaxis], noise)
+        phase = np.angle(np.exp(1j * phase))
+        for kind, data, files in (
+            ('magnitude', magnitude, magnitude_files),
+            ('phase', phase, phase_files),
+        ):
+            files.append(str(tmp_path / f'echo-{i_echo}_{kind}.nii'))
+            nb.Nifti1Image(data.astype(np.float32), np.eye(4)).to_filename(files[-1])
+
+        true_phases.append(true_phase)
+        echoes.append(
+            SimpleNamespace(
+                bold_file=f'echo-{i_echo}_bold.nii.gz',
+                metadata={'EchoTime': te, 'RepetitionTime': 1.0},
+                mem_gb={'filesize': 0.01},
+            )
+        )
+
+    unwrap_wf = init_unwrap_wf(echoes)
+    unwrap_wf.base_dir = str(tmp_path / 'work')
+    unwrap_wf.inputs.inputnode.magnitude_boldref = magnitude_files
+    unwrap_wf.inputs.inputnode.phase_boldref = phase_files
+    unwrap_wf.run()
+
+    out_dir = tmp_path / 'work' / 'unwrap_wf' / 'unwrap_phase_boldref'
+    # Away from the edge of the head, where the phase is smooth
+    core = x**2 + y**2 + (z / 0.8) ** 2 < 0.4
+    for i_echo, true_phase in enumerate(true_phases, start=1):
+        unwrapped = nb.load(out_dir / f'warpkit_unwrapped_echo-{i_echo:02d}.nii').get_fdata()
+        assert unwrapped.shape == (*shape, n_volumes)
+        for i_volume in range(n_volumes):
+            # Unwrapped up to one global multiple of 2*pi, in echo order
+            residual = unwrapped[..., i_volume][core] - true_phase[core]
+            offset = 2 * np.pi * np.round(np.median(residual) / (2 * np.pi))
+            np.testing.assert_allclose(residual - offset, 0, atol=0.1)

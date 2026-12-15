@@ -579,6 +579,11 @@ def phase_scale(*echoes):
     from the units of the data of all the echoes together, not from the range of each:
 
     - data within [-pi, pi] or [0, 2 pi] are already in radians;
+    - integers within [0, 4095], with no negative values in any echo and spanning more
+      than half of that range together, are the unsigned 12-bit encoding of
+      [0, 2 pi), scaled by 2 pi / 4096 (phase written without its NIfTI scale factor,
+      or encoded unsigned). Phase covers the whole circle, so signed data are not all
+      positive;
     - data within [-4096, 4095] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
       by pi / 4096, if every echo is integers or spans more than half of that range.
       Data stored with a NIfTI scale factor are not integers, but still span the range
@@ -607,6 +612,11 @@ def phase_scale(*echoes):
     12-bit data stored as unsigned integers with a scale factor (and so not integers):
 
     >>> phase_scale(np.array([-4096.0, 0.0625, 4094.0])) == np.pi / 4096
+    True
+
+    Unsigned 12-bit integers, without a scale factor:
+
+    >>> phase_scale(np.array([0, 2048, 4095])) == 2 * np.pi / 4096
     True
     """
     if not echoes:
@@ -672,13 +682,17 @@ def phase_scale_from_summaries(summaries):
     ):
         return 1.0
 
+    # Unsigned 12-bit integers: within [0, 4095] here, so every echo is integers
+    if low >= 0 and high <= 4095 and high - low > 2048 and twelve_bit:
+        return 2 * np.pi / 4096
+
     if low >= -4096 and high <= 4095 and twelve_bit:
         return np.pi / 4096
 
     raise ValueError(
         f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: they must be '
-        'in radians, or in [-4096, 4095] (each echo integers, or spanning more than half '
-        'that range).'
+        'in radians, in [-4096, 4095] (each echo integers, or spanning more than half '
+        'that range), or integers in [0, 4095].'
     )
 
 
