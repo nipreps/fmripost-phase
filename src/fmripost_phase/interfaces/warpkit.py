@@ -181,6 +181,23 @@ class WarpkitUnwrap(CommandLine):
     input_spec = _WarpkitUnwrapInputSpec
     output_spec = _WarpkitUnwrapOutputSpec
 
+    def _run_interface(self, runtime):
+        from nipype import logging
+
+        from fmripost_phase.utils.unwrap import narrow_phase_ranges
+
+        # wk-unwrap-phase rescales the phase from its observed extremes
+        for phase_file, phase_range in narrow_phase_ranges(self.inputs.phase):
+            logging.getLogger('nipype.interface').warning(
+                'The first volume of %s spans %.3f rad, less than 2*pi. warpkit maps that '
+                'range onto [-pi, pi], so its unwrapped phase will be scaled and shifted. '
+                'Was the phase masked or cropped?',
+                phase_file,
+                phase_range,
+            )
+
+        return super()._run_interface(runtime)
+
     def _list_outputs(self):
         outputs = self._outputs().get()
         out_dir = os.getcwd()

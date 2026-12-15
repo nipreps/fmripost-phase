@@ -149,3 +149,35 @@ def test_wrap_fraction():
     # Noise spread around the circle is flagged in most volumes
     noise = np.random.default_rng(0).uniform(-np.pi, np.pi, (1, 200))
     assert 0.3 < wrap_fraction(delta_phase(noise))[0] < 0.7
+
+
+def test_phase_to_radians_joint_scale(tmp_path):
+    """Every echo is converted with one scale, from the units of all the echoes."""
+    import pytest
+
+    from fmripost_phase.interfaces.complex import PhaseToRadians
+
+    rng = np.random.default_rng(0)
+    # 12-bit data, the second echo masked to a narrow range: a scale from each echo's
+    # own extremes would stretch it, and change its phase relative to the first echo
+    first = rng.integers(-4096, 4096, size=(4, 4, 4, 3)).astype(np.int16)
+    second = (first // 4).astype(np.int16)
+    paths = []
+    for i_echo, data in enumerate((first, second), start=1):
+        paths.append(str(tmp_path / f'echo-{i_echo}_phase.nii.gz'))
+        nb.Nifti1Image(data, np.eye(4)).to_filename(paths[-1])
+
+    result = PhaseToRadians(in_files=paths).run(cwd=tmp_path)
+    assert len(result.outputs.out_files) == 2
+    for path, data in zip(result.outputs.out_files, (first, second), strict=True):
+        img = nb.load(path)
+        assert img.get_data_dtype() == np.float32
+        expected = np.angle(np.exp(1j * data * np.pi / 4096))
+        out = img.get_fdata()
+        assert np.all((out >= -np.pi) & (out < np.pi))
+        np.testing.assert_allclose(np.exp(1j * out), np.exp(1j * expected), atol=1e-5)
+
+    # Phase in units that cannot be told
+    nb.Nifti1Image(first.astype(np.float32) * 2.5, np.eye(4)).to_filename(paths[0])
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        PhaseToRadians(in_files=paths).run(cwd=tmp_path)

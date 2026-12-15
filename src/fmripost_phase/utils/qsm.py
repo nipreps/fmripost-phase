@@ -612,19 +612,56 @@ def phase_scale(*echoes):
     if not echoes:
         raise ValueError('No phase data were given.')
 
+    return phase_scale_from_summaries([phase_summary(echo) for echo in echoes])
+
+
+def phase_summary(echo):
+    """What :func:`phase_scale` needs to know of the raw phase of one echo.
+
+    Returns
+    -------
+    tuple or None
+        The smallest and largest finite values, and whether the echo looks like 12-bit
+        data (integers, or spanning more than half of [-4096, 4095]); ``None`` if the
+        echo has no finite values.
+
+    Examples
+    --------
+    >>> phase_summary(np.array([-4096, 0, 2048]))
+    (-4096, 2048, True)
+    >>> phase_summary(np.array([np.nan])) is None
+    True
+    """
+    echo = np.asarray(echo)
+    finite = echo[np.isfinite(echo)]
+    if finite.size == 0:
+        return None
+
+    low, high = finite.min().item(), finite.max().item()
+    return low, high, bool(np.all(finite == np.round(finite)) or high - low > 4096)
+
+
+def phase_scale_from_summaries(summaries):
+    """The scale of :func:`phase_scale`, from the :func:`phase_summary` of every echo.
+
+    Examples
+    --------
+    >>> phase_scale_from_summaries([(-3, 2, True), (-4000, 4000, True)]) == np.pi / 4096
+    True
+    """
+    if not summaries:
+        raise ValueError('No phase data were given.')
+
     low, high = np.inf, -np.inf
     # Whether every echo looks like 12-bit data: integers, or spanning the 12-bit range
     twelve_bit = True
-    for echo in echoes:
-        echo = np.asarray(echo)
-        finite = echo[np.isfinite(echo)]
-        if finite.size == 0:
+    for summary in summaries:
+        if summary is None:
             continue
 
-        low, high = min(low, finite.min()), max(high, finite.max())
-        twelve_bit = twelve_bit and bool(
-            np.all(finite == np.round(finite)) or finite.max() - finite.min() > 4096
-        )
+        echo_low, echo_high, echo_twelve_bit = summary
+        low, high = min(low, echo_low), max(high, echo_high)
+        twelve_bit = twelve_bit and echo_twelve_bit
 
     if low > high:
         raise ValueError('The phase data have no finite values.')
