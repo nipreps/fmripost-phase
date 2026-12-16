@@ -30,6 +30,7 @@ import atexit
 import importlib
 import sys
 import types
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -110,8 +111,11 @@ def _guarded_imports(tree):
     _package_imports(),
     ids=lambda x: str(x.relative_to(PACKAGE_DIR)) if isinstance(x, Path) else x,
 )
-def test_package_imports_resolve(path, module, name):
+def test_package_imports_resolve(path, module, name, monkeypatch):
     """Every fmripost_phase module and name imported anywhere in the package exists."""
+    # Importing fmripost_phase._warnings replaces these for the rest of the session.
+    monkeypatch.setattr(warnings, 'warn', warnings.warn)
+    monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
     mod = importlib.import_module(module)
     if name is not None and name != '*' and not hasattr(mod, name):
         # ``from package import submodule``
