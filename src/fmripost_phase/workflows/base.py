@@ -312,7 +312,6 @@ def init_single_run_wf(bold_file, selected=None):
     """
     import nibabel as nb
     from bids.utils import listify
-    from fmriprep.utils.misc import estimate_bold_mem_usage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from niworkflows.interfaces.header import ValidateImage
@@ -337,6 +336,7 @@ def init_single_run_wf(bold_file, selected=None):
         collect_std2anat,
     )
     from fmripost_phase.utils.collect import collect_run
+    from fmripost_phase.utils.misc import estimate_bold_mem_usage
     from fmripost_phase.utils.planning import get_output_spaces, plan_run
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
     from fmripost_phase.workflows.denoising import init_svht_wf

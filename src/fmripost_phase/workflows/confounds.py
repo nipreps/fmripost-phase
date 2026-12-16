@@ -63,7 +63,6 @@ def init_bold_confs_wf(
 
     XXX: What about tissue time series from the jolt and/or jump files?
     """
-    from fmriprep.interfaces.confounds import FilterDropped
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -72,7 +71,7 @@ def init_bold_confs_wf(
 
     from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.confounds import GatherConfounds
+    from fmripost_phase.interfaces.confounds import FilterDropped, GatherConfounds
     from fmripost_phase.interfaces.highcor import MAX_COMPONENTS, VARIANCE, HighCor
     from fmripost_phase.interfaces.plotting import HighCorROIPlot, HighCorVariancePlot
     from fmripost_phase.workflows.runs import clean_datasinks
