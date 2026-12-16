@@ -579,6 +579,11 @@ def phase_scale(*echoes):
     from the units of the data of all the echoes together, not from the range of each:
 
     - data within [-pi, pi] or [0, 2 pi] are already in radians;
+    - integers within [0, 4095], with no negative values in any echo and spanning more
+      than half of that range together, are the unsigned 12-bit encoding of
+      [0, 2 pi), scaled by 2 pi / 4096 (phase written without its NIfTI scale factor,
+      or encoded unsigned). Phase covers the whole circle, so signed data are not all
+      positive;
     - data within [-4096, 4095] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
       by pi / 4096, if every echo is integers or spans more than half of that range.
       Data stored with a NIfTI scale factor are not integers, but still span the range
@@ -608,23 +613,65 @@ def phase_scale(*echoes):
 
     >>> phase_scale(np.array([-4096.0, 0.0625, 4094.0])) == np.pi / 4096
     True
+
+    Unsigned 12-bit integers, without a scale factor:
+
+    >>> phase_scale(np.array([0, 2048, 4095])) == 2 * np.pi / 4096
+    True
     """
     if not echoes:
+        raise ValueError('No phase data were given.')
+
+    return phase_scale_from_summaries([phase_summary(echo) for echo in echoes])
+
+
+def phase_summary(echo):
+    """What :func:`phase_scale` needs to know of the raw phase of one echo.
+
+    Returns
+    -------
+    tuple or None
+        The smallest and largest finite values, and whether the echo looks like 12-bit
+        data (integers, or spanning more than half of [-4096, 4095]); ``None`` if the
+        echo has no finite values.
+
+    Examples
+    --------
+    >>> phase_summary(np.array([-4096, 0, 2048]))
+    (-4096, 2048, True)
+    >>> phase_summary(np.array([np.nan])) is None
+    True
+    """
+    echo = np.asarray(echo)
+    finite = echo[np.isfinite(echo)]
+    if finite.size == 0:
+        return None
+
+    low, high = finite.min().item(), finite.max().item()
+    return low, high, bool(np.all(finite == np.round(finite)) or high - low > 4096)
+
+
+def phase_scale_from_summaries(summaries):
+    """The scale of :func:`phase_scale`, from the :func:`phase_summary` of every echo.
+
+    Examples
+    --------
+    >>> phase_scale_from_summaries([(-3, 2, True), (-4000, 4000, True)]) == np.pi / 4096
+    True
+    """
+    if not summaries:
         raise ValueError('No phase data were given.')
 
     low, high = np.inf, -np.inf
     # Whether every echo looks like 12-bit data: integers, or spanning the 12-bit range
     twelve_bit = True
-    for echo in echoes:
-        echo = np.asarray(echo)
-        finite = echo[np.isfinite(echo)]
-        if finite.size == 0:
+    for summary in summaries:
+        if summary is None:
             continue
 
-        low, high = min(low, finite.min()), max(high, finite.max())
-        twelve_bit = twelve_bit and bool(
-            np.all(finite == np.round(finite)) or finite.max() - finite.min() > 4096
-        )
+        echo_low, echo_high, echo_twelve_bit = summary
+        low, high = min(low, echo_low), max(high, echo_high)
+        twelve_bit = twelve_bit and echo_twelve_bit
 
     if low > high:
         raise ValueError('The phase data have no finite values.')
@@ -635,13 +682,17 @@ def phase_scale(*echoes):
     ):
         return 1.0
 
+    # Unsigned 12-bit integers: within [0, 4095] here, so every echo is integers
+    if low >= 0 and high <= 4095 and high - low > 2048 and twelve_bit:
+        return 2 * np.pi / 4096
+
     if low >= -4096 and high <= 4095 and twelve_bit:
         return np.pi / 4096
 
     raise ValueError(
         f'Cannot tell the units of phase data ranging from {low:g} to {high:g}: they must be '
-        'in radians, or in [-4096, 4095] (each echo integers, or spanning more than half '
-        'that range).'
+        'in radians, in [-4096, 4095] (each echo integers, or spanning more than half '
+        'that range), or integers in [0, 4095].'
     )
 
 

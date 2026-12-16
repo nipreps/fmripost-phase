@@ -167,48 +167,55 @@ class DeltaPhase(SimpleInterface):
         return runtime
 
 
-class _Scale2RadiansInputSpec(BaseInterfaceInputSpec):
-    in_file = File(exists=True, mandatory=True, desc='Phase image in arbitrary units')
-    scale = traits.Enum(
-        'pi',
-        '2pi',
-        desc='Whether to scale between -pi to pi (pi) or 0 to 2*pi (2pi)',
+class _PhaseToRadiansInputSpec(BaseInterfaceInputSpec):
+    in_files = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=1,
+        desc='Raw phase series of every echo of a run',
     )
 
 
-class _Scale2RadiansOutputSpec(TraitedSpec):
-    out_file = File(desc='Phase image in radians (-pi to pi or 0 to 2*pi)')
+class _PhaseToRadiansOutputSpec(TraitedSpec):
+    out_files = traits.List(File(exists=True), desc='Phase series in radians, -pi to pi')
 
 
-class Scale2Radians(SimpleInterface):
-    """Convert a phase map given in a.u. (e.g., 0-4096) to radians (-pi to pi or 0 to 2*pi)."""
+class PhaseToRadians(SimpleInterface):
+    """Convert the raw phase of every echo of a run to radians, with one scale.
 
-    input_spec = _Scale2RadiansInputSpec
-    output_spec = _Scale2RadiansOutputSpec
+    The scale comes from the units of all the echoes together
+    (:func:`~fmripost_phase.utils.qsm.phase_scale`): data in radians are kept,
+    12-bit data (Siemens, -4096 to 4095) are scaled by pi / 4096, and unsigned 12-bit
+    integers (0 to 4095) by 2 pi / 4096. Every echo is
+    converted alike, so the phase differences between echoes, which the joint
+    unwrapping fits over the echo times, are kept. The result is wrapped into
+    [-pi, pi). Phase data in other units raise an error.
+    """
+
+    input_spec = _PhaseToRadiansInputSpec
+    output_spec = _PhaseToRadiansOutputSpec
 
     def _run_interface(self, runtime):
-        import nibabel as nb
-        import numpy as np
+        from fmripost_phase.utils.qsm import phase_scale_from_summaries, phase_summary
 
-        im = nb.load(self.inputs.in_file)
-        data = im.get_fdata(caching='unchanged')
-        hdr = im.header.copy()
+        # One echo in memory at a time
+        scale = phase_scale_from_summaries(
+            [phase_summary(np.asanyarray(nb.load(f).dataobj)) for f in self.inputs.in_files]
+        )
 
-        # Rescale to [0, 2*pi]
-        data = (data - data.min()) * (2 * np.pi / (data.max() - data.min()))
-        if self.inputs.scale == 'pi':
-            # Rescale to [-pi, pi]
-            data = data - np.pi
+        self._results['out_files'] = []
+        for i_echo, in_file in enumerate(self.inputs.in_files, start=1):
+            img = nb.load(in_file)
+            phase = img.get_fdata(dtype=np.float32) * np.float32(scale)
+            phase = np.remainder(phase + np.float32(np.pi), np.float32(2 * np.pi)) - np.float32(
+                np.pi
+            )
+            hdr = img.header.copy()
+            hdr.set_data_dtype(np.float32)
+            out_file = os.path.abspath(f'phase_radians_echo{i_echo}.nii.gz')
+            out_img = nb.Nifti1Image(phase, img.affine, hdr)
+            out_img.header.set_slope_inter(1, 0)
+            out_img.to_filename(out_file)
+            self._results['out_files'].append(out_file)
 
-            # Round to float32 and clip
-            data = np.clip(np.float32(data), -np.pi, np.pi)
-        else:
-            # Round to float32 and clip
-            data = np.clip(np.float32(data), 0, 2 * np.pi)
-
-        hdr.set_data_dtype(np.float32)
-        hdr.set_xyzt_units('mm')
-
-        self._results['out_file'] = os.path.abspath(os.path.join(runtime.cwd, 'radians.nii.gz'))
-        nb.Nifti1Image(data, None, hdr).to_filename(self._results['out_file'])
         return runtime

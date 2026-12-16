@@ -30,13 +30,32 @@ import pytest
 
 from fmripost_phase import config
 from fmripost_phase.utils.docs import mock_config
+from fmripost_phase.utils.utils import _get_wf_name
 from fmripost_phase.workflows.base import (
+    _run_echoes_selected,
     collect_bold_files,
     init_fmripost_phase_wf,
-    init_single_run_wf,
+    init_run_wf,
+    init_thermal_denoise_wf,
 )
 
-RUN_WF = 'sub_01_wf.single_run_task_rest_part_mag_wf'
+RUN_WF = 'sub_01_wf.run_task_rest_part_mag_wf'
+ECHO_WF = f'{RUN_WF}.postproc_wf.postproc_task_rest_part_mag_wf'
+
+
+def _run_wf(bold_file, selected=None):
+    """The workflow of the run of ``bold_file``, with its echoes in ``selected``."""
+    return init_run_wf(_run_echoes_selected(bold_file, selected))
+
+
+def _post(run_wf, bold_file):
+    """The postprocessing workflow of one echo, in the workflow of its run."""
+    return run_wf.get_node(f'postproc_wf.{_get_wf_name(bold_file, "postproc")}')
+
+
+def _echo_wf(bold_file, selected=None):
+    """The postprocessing workflow of one echo, built with the workflow of its run."""
+    return _post(_run_wf(bold_file, selected), bold_file)
 
 
 @pytest.fixture
@@ -134,9 +153,17 @@ def test_init_fmripost_phase_wf(phase_config):
     assert 'fmripost-phase.readthedocs.io' in text
     assert workflow.get_node('sub_01_wf.ds_report_summary') is not None
 
+    # The single-echo run's phase is unwrapped in space, then over time, between the
+    # resampling to the BOLD reference space and the postprocessing
+    for node in (
+        'unwrap_wf.unwrap_phase_boldref',
+        'unwrap_wf.temporal_unwrap_boldref',
+        'to_boldref_wf.to_polar_echo1',
+    ):
+        assert workflow.get_node(f'{RUN_WF}.{node}') is not None, node
+
     # mock_config requests the func, T1w and MNI152NLin6Asym:res-2 spaces
     for node in (
-        'unwrap_phase_boldref',
         'calc_jolt',
         'ds_confounds',
         'jolt_carpet_wf.resample_parc',
@@ -144,29 +171,38 @@ def test_init_fmripost_phase_wf(phase_config):
         'ds_jolt_T1w',
         'ds_laplacian_MNI152NLin6Asym_res_2',
     ):
-        assert workflow.get_node(f'{RUN_WF}.{node}') is not None, node
+        assert workflow.get_node(f'{ECHO_WF}.{node}') is not None, node
 
     # The unwrapped phase is used internally, but not written out (--unwrap)
     for node in ('unwrap_phase', 'ds_unwrapped_func', 'ds_unwrapped_T1w'):
-        assert workflow.get_node(f'{RUN_WF}.{node}') is None, node
+        assert workflow.get_node(f'{ECHO_WF}.{node}') is None, node
+
+    # The nested workflows exchange data one way only, so the graph can be flattened
+    workflow._create_flat_graph()
 
     # The derivatives are named after the raw magnitude, as before
-    ds_jolt = workflow.get_node(f'{RUN_WF}.ds_laplacian_MNI152NLin6Asym_res_2')
+    ds_jolt = workflow.get_node(f'{ECHO_WF}.ds_laplacian_MNI152NLin6Asym_res_2')
     assert ds_jolt.inputs.source_file[0].endswith('sub-01_task-rest_part-mag_bold.nii.gz')
     assert ds_jolt.inputs.space == 'MNI152NLin6Asym'
     assert ds_jolt.inputs.res == '2'
     assert ds_jolt.inputs.part == 'phase'
 
 
-def test_init_single_run_wf_resampling(phase_config):
+def test_init_echo_postproc_wf_resampling(phase_config):
     """The raw magnitude and phase are resampled with nipost, in one step per space."""
     phase_config.workflow.regression_method = 'odr'
-    run_wf = init_single_run_wf(_bold_file())
+    whole_run_wf = _run_wf(_bold_file())
+    boldref_wf = whole_run_wf.get_node('to_boldref_wf')
+    run_wf = _post(whole_run_wf, _bold_file())
 
-    # Real and imaginary parts, and the magnitude for phase regression, in the BOLD
-    # reference space, with the head-motion transforms
-    for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'mag_boldref_wf'):
-        resample = _resample(run_wf, name)
+    # Real and imaginary parts (before the unwrapping), and the magnitude for phase
+    # regression, in the BOLD reference space, with the head-motion transforms
+    for wf, name in (
+        (boldref_wf, 'real_boldref_echo1_wf'),
+        (boldref_wf, 'imaginary_boldref_echo1_wf'),
+        (run_wf, 'mag_boldref_wf'),
+    ):
+        resample = _resample(wf, name)
         assert resample.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt'), name
         assert resample.inputs.target_ref.endswith('_desc-coreg_boldref.nii.gz'), name
 
@@ -196,11 +232,11 @@ def test_init_single_run_wf_resampling(phase_config):
     assert not any('coreg_xfm' in source for source in sources)
 
 
-def test_init_single_run_wf_delta_phase(phase_config):
+def test_init_echo_postproc_wf_delta_phase(phase_config):
     """The phase change is computed in each space from complex data resampled there."""
     phase_config.workflow.delta_phase = True
     phase_config.workflow.dummy_scans = 2
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     # In the BOLD reference space, from the resampled real and imaginary parts
     delta_boldref = run_wf.get_node('delta_phase_boldref')
@@ -248,19 +284,19 @@ def test_init_single_run_wf_delta_phase(phase_config):
     assert 'pi/2' in run_wf.__desc__
 
     phase_config.workflow.delta_phase = False
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
     assert run_wf.get_node('delta_phase_boldref') is None
     assert not [name for name in run_wf.list_node_names() if 'deltaPhase' in name]
 
 
-def test_init_single_run_wf_qsm(phase_config):
+def test_init_echo_postproc_wf_qsm(phase_config):
     """fQSM is reconstructed in the native space and resampled; EPI-QSM averages it."""
     phase_config.workflow.fqsm = True
     phase_config.workflow.epi_qsm = True
     phase_config.workflow.fd_thresh = 0.5
     phase_config.workflow.dummy_scans = 2
     _set_metadata(MagneticFieldStrength=3)
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     qsm_series = run_wf.get_node('qsm_series')
     assert qsm_series.inputs.magnitude == [_bold_file()]
@@ -353,12 +389,12 @@ def test_init_single_run_wf_qsm(phase_config):
     assert 'karsa2020' in run_wf.__desc__
 
 
-def test_init_single_run_wf_epi_qsm_only(phase_config):
+def test_init_echo_postproc_wf_epi_qsm_only(phase_config):
     """With --epi-qsm alone, the susceptibility series is computed but not written."""
     phase_config.workflow.epi_qsm = True
     phase_config.workflow.qsm_one_pass = True
     _set_metadata(MagneticFieldStrength=7, SliceEncodingDirection='j-')
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     qsm_series = run_wf.get_node('qsm_series')
     assert qsm_series.inputs.two_pass is False
@@ -375,35 +411,35 @@ def test_init_single_run_wf_epi_qsm_only(phase_config):
     assert 'karsa2020' not in run_wf.__desc__
 
 
-def test_init_single_run_wf_qsm_fieldmap(phase_config):
+def test_init_echo_postproc_wf_qsm_fieldmap(phase_config):
     """With a fieldmap, fMRIPrep's mask is brought back into the distorted raw space."""
     _write_fieldmap(config.execution.derivatives['fmriprep'])
     phase_config.workflow.ignore = ['fmap-jacobian']
     phase_config.workflow.fqsm = True
     _set_metadata(MagneticFieldStrength=3, SliceEncodingDirection='k')
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     qsm_mask = run_wf.get_node('qsm_mask')
     assert qsm_mask.inputs.fmap_coeffs[0].endswith('_desc-coeff_fieldmap.nii.gz')
     assert qsm_mask.inputs.run2fmap_xfm.endswith('_to-auto00000_mode-image_xfm.txt')
 
 
-def test_init_single_run_wf_qsm_slice_direction(phase_config):
+def test_init_echo_postproc_wf_qsm_slice_direction(phase_config):
     """Without SliceEncodingDirection, 2D V-SHARP assumes the third axis, with a warning."""
     phase_config.workflow.fqsm = True
     phase_config.workflow.err_on_warn = True
     _set_metadata(MagneticFieldStrength=3)
     with pytest.raises(RuntimeError, match='lack SliceEncodingDirection'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_qsm_needs_field_strength(phase_config):
+def test_init_echo_postproc_wf_qsm_needs_field_strength(phase_config):
     phase_config.workflow.fqsm = True
     with pytest.raises(ValueError, match='MagneticFieldStrength'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
+def test_init_echo_postproc_wf_qsm_multi_echo(phase_config, tmp_path):
     """Only the first echo's workflow reconstructs QSM, from every echo of the run."""
     func_dir = _write_multi_echo_raw(tmp_path / 'raw')
     for sidecar in func_dir.glob('*_part-mag_bold.json'):
@@ -414,7 +450,7 @@ def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
     _reset_layout()
     phase_config.workflow.fqsm = True
 
-    run_wf = init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
+    run_wf = _echo_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
     qsm_series = run_wf.get_node('qsm_series')
     assert qsm_series.inputs.magnitude == [
         str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (1, 2, 3)
@@ -437,7 +473,7 @@ def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
         '### Output spaces',
     ]
 
-    run_wf = init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz'))
+    run_wf = _echo_wf(str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz'))
     assert run_wf.get_node('qsm_series') is None
     assert not [name for name in run_wf.list_node_names() if 'QSM' in name]
     assert not run_wf.visit_desc().strip()
@@ -447,20 +483,20 @@ def test_init_single_run_wf_qsm_multi_echo(phase_config, tmp_path):
     selected = [
         str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (2, 3)
     ]
-    run_wf = init_single_run_wf(selected[0], selected=selected)
+    run_wf = _echo_wf(selected[0], selected=selected)
     assert len(run_wf.get_node('qsm_series').inputs.magnitude) == 3
-    run_wf = init_single_run_wf(selected[1], selected=selected)
+    run_wf = _echo_wf(selected[1], selected=selected)
     assert run_wf.get_node('qsm_series') is None
 
 
-def test_init_single_run_wf_output_spaces(phase_config):
+def test_init_echo_postproc_wf_output_spaces(phase_config):
     """Without output spaces, the derivatives are only used for the reports."""
     from niworkflows.utils.spaces import SpatialReferences
 
     spaces = SpatialReferences([])
     spaces.checkpoint()
     phase_config.workflow.spaces = spaces
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     assert run_wf.get_node('jolt_boldref_wf') is not None
     assert run_wf.get_node('jolt_carpet_wf') is not None
@@ -491,39 +527,210 @@ def test_collect_bold_files_requires_derivatives(phase_config, monkeypatch):
         collect_bold_files('01')
 
 
-def test_init_single_run_wf_multi_echo(phase_config, tmp_path):
-    """An echo's run workflow uses that echo's phase and the run's fMRIPrep derivatives."""
+def test_init_run_wf_multi_echo_inputs(phase_config, tmp_path):
+    """Each echo is loaded from its own raw data, with the run's fMRIPrep derivatives."""
     func_dir = _write_multi_echo_raw(tmp_path / 'raw')
     config.execution.bids_dir = tmp_path / 'raw'
     _reset_layout()
 
     bold_file = str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
-    run_wf = init_single_run_wf(bold_file)
+    run_wf = _run_wf(bold_file)
 
-    assert run_wf.name == 'single_run_task_rest_echo_2_part_mag_wf'
-    inputnode = run_wf.get_node('inputnode')
-    assert inputnode.inputs.phase_raw == str(
-        func_dir / 'sub-01_task-rest_echo-2_part-phase_bold.nii.gz'
-    )
-    assert _resample(run_wf, 'real_boldref_wf').inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
+    load_wf = run_wf.get_node('load_wf')
+    # The phase of every echo is converted to radians together, with one scale
+    assert load_wf.get_node('phase_to_radians').inputs.in_files == [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-phase_bold.nii.gz')
+        for echo in (1, 2, 3)
+    ]
+    assert load_wf.get_node('validate_bold_echo2').inputs.in_file == bold_file
+    boldref_wf = run_wf.get_node('to_boldref_wf')
+    resample = _resample(boldref_wf, 'real_boldref_echo2_wf')
+    assert resample.inputs.hmc_xfm.endswith('_desc-hmc_xfm.txt')
+    echo_wf = _post(run_wf, bold_file)
+    assert echo_wf.name == 'postproc_task_rest_echo_2_part_mag_wf'
+    # The postprocessing takes the unwrapped phase from the unwrapping stage
+    assert 'phase_unwrapped' in echo_wf.get_node('inputnode').inputs.copyable_trait_names()
 
 
-def test_init_single_run_wf_requires_phase(phase_config, tmp_path):
+def _edges(workflow):
+    """The connections of a workflow, by the names of the nodes they join."""
+    return {(u.name, v.name): d['connect'] for u, v, d in workflow._graph.edges(data=True)}
+
+
+def test_init_run_wf_stages(phase_config):
+    """The run goes through a chain of stages, which hand lists of echoes to the next."""
+    run_wf = init_run_wf([_bold_file()])
+
+    assert run_wf.name == 'run_task_rest_part_mag_wf'
+    edges = _edges(run_wf)
+    assert set(edges) == {
+        ('load_wf', 'thermal_denoise_wf'),
+        ('thermal_denoise_wf', 'to_boldref_wf'),
+        ('thermal_denoise_wf', 'postproc_wf'),
+        ('to_boldref_wf', 'unwrap_wf'),
+        ('to_boldref_wf', 'postproc_wf'),
+        ('unwrap_wf', 'postproc_wf'),
+    }
+    assert edges[('unwrap_wf', 'postproc_wf')] == [
+        ('outputnode.phase_unwrapped', 'inputnode.phase_unwrapped'),
+    ]
+    # Each echo's postprocessing takes its own item of each list
+    postproc_wf = run_wf.get_node('postproc_wf')
+    echo_wf = _post(run_wf, _bold_file())
+    split = postproc_wf.get_node('split_phase_unwrapped')
+    assert split.inputs.splits == [1]
+    assert _edges(postproc_wf)[(split.name, echo_wf.name)] == [
+        ('out1', 'inputnode.phase_unwrapped'),
+    ]
+
+    # The flat graph is acyclic
+    run_wf._create_flat_graph()
+
+
+def test_init_thermal_denoise_wf():
+    """Thermal denoising passes the echoes through, or denoises each one with svht."""
+    from types import SimpleNamespace
+
+    echoes = [
+        SimpleNamespace(mem_gb={'largemem': 1.0}, bold_file=f'/data/echo-{i_echo}_bold.nii.gz')
+        for i_echo in (1, 2)
+    ]
+    denoise_wf = init_thermal_denoise_wf(echoes)
+    assert _edges(denoise_wf)[('inputnode', 'outputnode')] == [
+        ('magnitude', 'magnitude'),
+        ('phase', 'phase'),
+    ]
+
+    denoise_wf = init_thermal_denoise_wf(echoes, method='svht')
+    edges = _edges(denoise_wf)
+    for i_echo in (1, 2):
+        svht_wf = f'svht_echo{i_echo}_wf'
+        assert denoise_wf.get_node(svht_wf) is not None
+        assert edges[('split_phase', svht_wf)] == [(f'out{i_echo}', 'inputnode.phase')]
+        assert edges[(svht_wf, 'merge_magnitude')] == [
+            ('outputnode.magnitude', f'in{i_echo}'),
+        ]
+        # The noise report is named after the echo's own BOLD file
+        ds_report = denoise_wf.get_node(f'{svht_wf}.ds_report_noise')
+        assert ds_report.inputs.source_file == [f'/data/echo-{i_echo}_bold.nii.gz']
+        assert ds_report.inputs.datatype == 'figures'
+
+    denoise_wf._create_flat_graph()
+
+
+def test_init_run_wf_single_echo(phase_config):
+    """One echo is unwrapped in space with ROMEO, then over time, in the BOLD reference."""
+    run_wf = init_run_wf([_bold_file()])
+
+    unwrap_wf = run_wf.get_node('unwrap_wf')
+    assert unwrap_wf.get_node('unwrap_phase_boldref').interface._cmd == 'romeo'
+    temporal = unwrap_wf.get_node('temporal_unwrap_boldref')
+    assert temporal.inputs.threshold == 0.98
+    assert temporal.inputs.mask_file.endswith('_desc-brain_mask.nii.gz')
+
+    edges = _edges(unwrap_wf)
+    assert edges[('select_phase', 'unwrap_phase_boldref')] == [('out', 'phase')]
+    assert edges[('unwrap_phase_boldref', temporal.name)] == [('unwrapped', 'in_file')]
+    assert edges[(temporal.name, 'listify_unwrapped')] == [('out_file', 'in1')]
+    assert unwrap_wf.get_node('metadata_to_jsons') is None
+
+
+def test_init_run_wf_multi_echo(phase_config, tmp_path):
+    """The echoes of a run are wired to warpkit, in the BOLD reference (graph only)."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw')
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+
+    echoes = [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (1, 2, 3)
+    ]
+    run_wf = init_run_wf(echoes)
+
+    assert run_wf.name == 'run_task_rest_part_mag_wf'
+    unwrap_wf = run_wf.get_node('unwrap_wf')
+    unwrap = unwrap_wf.get_node('unwrap_phase_boldref')
+    assert unwrap.interface._cmd == 'wk-unwrap-phase'
+    assert unwrap_wf.get_node('temporal_unwrap_boldref') is None
+    metadata = unwrap_wf.get_node('metadata_to_jsons').inputs.in_dicts
+    assert [meta['EchoTime'] for meta in metadata] == pytest.approx([0.015, 0.03, 0.045])
+    edges = _edges(unwrap_wf)
+    assert set(edges[('inputnode', 'unwrap_phase_boldref')]) == {
+        ('phase_boldref', 'phase'),
+        ('magnitude_boldref', 'magnitude'),
+    }
+    assert edges[('unwrap_phase_boldref', 'outputnode')] == [('unwrapped', 'phase_unwrapped')]
+
+    # Each stage keeps the echoes in order
+    boldref_edges = _edges(run_wf.get_node('to_boldref_wf'))
+    postproc_wf = run_wf.get_node('postproc_wf')
+    postproc_edges = _edges(postproc_wf)
+    for echo, bold_file in zip((1, 2, 3), echoes, strict=True):
+        assert boldref_edges[(f'to_polar_echo{echo}', 'merge_phase_boldref')] == [
+            ('phase', f'in{echo}'),
+        ]
+        echo_wf = _post(run_wf, bold_file)
+        assert echo_wf.name == f'postproc_task_rest_echo_{echo}_part_mag_wf'
+        assert postproc_edges[('split_phase_unwrapped', echo_wf.name)] == [
+            (f'out{echo}', 'inputnode.phase_unwrapped'),
+        ]
+
+    # Only the first echo describes the run, which unwrapped every echo jointly
+    text = run_wf.visit_desc()
+    for phrase in ('Each of the 3 echoes', 'except for the phase unwrapping', 'warpkit', 'medic'):
+        assert phrase in text, phrase
+
+    # The stages exchange data one way only
+    run_wf._create_flat_graph()
+
+
+def test_init_run_wf_multi_echo_needs_echo_times(phase_config, tmp_path):
+    """Joint unwrapping needs every echo's echo time."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw', echoes=(1, 2))
+    sidecar = func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.json'
+    sidecar.write_text(json.dumps({'RepetitionTime': 2.0}))
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+
+    echoes = [
+        str(func_dir / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz') for echo in (1, 2)
+    ]
+    with pytest.raises(ValueError, match='EchoTime'):
+        init_run_wf(echoes)
+
+
+def test_init_single_subject_wf_multi_echo(phase_config, tmp_path):
+    """The echoes of a run are postprocessed in one workflow of the run."""
+    from fmripost_phase.workflows.base import init_single_subject_wf
+
+    _write_multi_echo_raw(tmp_path / 'raw')
+    config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+
+    workflow = init_single_subject_wf('01')
+    run_wfs = [name for name in workflow.list_node_names() if name.startswith('run_')]
+    assert {name.split('.')[0] for name in run_wfs} == {'run_task_rest_part_mag_wf'}
+    run_wf = workflow.get_node('run_task_rest_part_mag_wf')
+    for echo in (1, 2, 3):
+        name = f'postproc_wf.postproc_task_rest_echo_{echo}_part_mag_wf'
+        assert run_wf.get_node(name) is not None
+
+
+def test_init_echo_postproc_wf_requires_phase(phase_config, tmp_path):
     """A run without phase data cannot be postprocessed."""
     func_dir = _write_multi_echo_raw(tmp_path / 'raw', echoes=(1,), parts=('mag',))
     config.execution.bids_dir = tmp_path / 'raw'
     _reset_layout()
 
     with pytest.raises(ValueError, match='No phase data found'):
-        init_single_run_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
+        _echo_wf(str(func_dir / 'sub-01_task-rest_echo-1_part-mag_bold.nii.gz'))
 
 
-def test_init_single_run_wf_missing_derivatives(phase_config):
+def test_init_echo_postproc_wf_missing_derivatives(phase_config):
     """Every derivative the resampling needs must be in fMRIPrep's outputs."""
     deriv_dir = config.execution.derivatives['fmriprep']
     (deriv_dir / 'sub-01' / 'func' / 'sub-01_task-rest_desc-coreg_boldref.nii.gz').unlink()
     with pytest.raises(ValueError, match='coregistration BOLD reference'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
 @pytest.mark.parametrize(
@@ -533,7 +740,7 @@ def test_init_single_run_wf_missing_derivatives(phase_config):
         ([], ['fmap-jacobian'], False),
     ],
 )
-def test_init_single_run_wf_fieldmap(phase_config, force, ignore, jacobian):
+def test_init_echo_postproc_wf_fieldmap(phase_config, force, ignore, jacobian):
     """fMRIPrep's fieldmap corrects distortions in every space, as in fMRIPrep.
 
     Only the real and imaginary parts and the magnitude are modulated by the Jacobian;
@@ -543,10 +750,16 @@ def test_init_single_run_wf_fieldmap(phase_config, force, ignore, jacobian):
     phase_config.workflow.force = force
     phase_config.workflow.ignore = ignore
     phase_config.workflow.regression_method = 'odr'
-    run_wf = init_single_run_wf(_bold_file())
+    whole_run_wf = _run_wf(_bold_file())
+    boldref_wf = whole_run_wf.get_node('to_boldref_wf')
+    run_wf = _post(whole_run_wf, _bold_file())
 
-    for name in ('real_boldref_wf', 'imaginary_boldref_wf', 'mag_boldref_wf'):
-        resample = _resample(run_wf, name)
+    for wf, name in (
+        (boldref_wf, 'real_boldref_echo1_wf'),
+        (boldref_wf, 'imaginary_boldref_echo1_wf'),
+        (run_wf, 'mag_boldref_wf'),
+    ):
+        resample = _resample(wf, name)
         assert resample.inputs.fmap_coeffs[0].endswith('_desc-coeff_fieldmap.nii.gz'), name
         assert resample.inputs.run2fmap_xfm.endswith('_to-auto00000_mode-image_xfm.txt'), name
         assert resample.inputs.jacobian is jacobian, name
@@ -564,19 +777,19 @@ def test_init_single_run_wf_fieldmap(phase_config, force, ignore, jacobian):
     assert ('Jacobian modulation' in run_wf.__desc__) is jacobian
 
 
-def test_init_single_run_wf_fieldmap_jacobian_unknown(phase_config):
+def test_init_echo_postproc_wf_fieldmap_jacobian_unknown(phase_config):
     """Without fMRIPrep's records or raw fieldmaps, the Jacobian must be set by the user."""
     _write_fieldmap(config.execution.derivatives['fmriprep'])
     with pytest.raises(ValueError, match='fmap-jacobian'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_fieldmap_missing(phase_config):
+def test_init_echo_postproc_wf_fieldmap_missing(phase_config):
     """A fieldmap that fMRIPrep applied must be found, or distortions would be left in."""
     _write_fieldmap(config.execution.derivatives['fmriprep'], coeffs=False)
     phase_config.workflow.ignore = ['fmap-jacobian']
     with pytest.raises(ValueError, match='coefficients of fieldmap auto00000'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
 def _tshift(run_wf):
@@ -584,43 +797,43 @@ def _tshift(run_wf):
     return None if node is None else node.inputs
 
 
-def test_init_single_run_wf_slice_timing_defaults(phase_config):
+def test_init_echo_postproc_wf_slice_timing_defaults(phase_config):
     """Without fMRIPrep's records, its defaults apply: correct to --slice-time-ref."""
     _set_metadata(SliceTiming=[0.0, 1.0])
-    tshift = _tshift(init_single_run_wf(_bold_file()))
+    tshift = _tshift(_echo_wf(_bold_file()))
     assert tshift.tzero == 0.5
     assert tshift.slice_timing == [0.0, 1.0]
     # fMRIPrep's confounds mark no non-steady-state volumes
     assert tshift.ignore == 0
 
     phase_config.workflow.slice_time_ref = 0.0
-    assert _tshift(init_single_run_wf(_bold_file())).tzero == 0.0
+    assert _tshift(_echo_wf(_bold_file())).tzero == 0.0
 
 
-def test_init_single_run_wf_slice_timing_records(phase_config):
+def test_init_echo_postproc_wf_slice_timing_records(phase_config):
     """fMRIPrep's records of its slice-timing correction win over --slice-time-ref."""
     _set_metadata(SliceTiming=[0.0, 1.0])
     func_dir = config.execution.derivatives['fmriprep'] / 'sub-01' / 'func'
     sidecar = func_dir / 'sub-01_task-rest_space-T1w_desc-preproc_bold.json'
     sidecar.write_text(json.dumps({'SliceTimingCorrected': True, 'StartTime': 0.25}))
     phase_config.workflow.slice_time_ref = 0.0
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
     assert _tshift(run_wf).tzero == 0.25
     assert '0.25s' in run_wf.__desc__
 
     # fMRIPrep did not correct the run
     sidecar.write_text(json.dumps({'SliceTimingCorrected': False}))
-    assert _tshift(init_single_run_wf(_bold_file())) is None
+    assert _tshift(_echo_wf(_bold_file())) is None
 
     # Unless forced
     phase_config.workflow.force = ['slicetiming']
-    assert _tshift(init_single_run_wf(_bold_file())).tzero == 0.0
+    assert _tshift(_echo_wf(_bold_file())).tzero == 0.0
 
 
-def test_init_single_run_wf_ignore_slicetiming(phase_config):
+def test_init_echo_postproc_wf_ignore_slicetiming(phase_config):
     _set_metadata(SliceTiming=[0.0, 1.0])
     phase_config.workflow.ignore = ['slicetiming']
-    assert _tshift(init_single_run_wf(_bold_file())) is None
+    assert _tshift(_echo_wf(_bold_file())) is None
 
 
 @pytest.mark.parametrize(
@@ -632,50 +845,50 @@ def test_init_single_run_wf_ignore_slicetiming(phase_config):
         ('cifti_output', '91k', '--cifti-output 91k'),
     ],
 )
-def test_init_single_run_wf_not_implemented(phase_config, setting, value, match):
+def test_init_echo_postproc_wf_not_implemented(phase_config, setting, value, match):
     setattr(phase_config.workflow, setting, value)
     with pytest.raises(NotImplementedError, match=match):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_gift_unset(phase_config):
+def test_init_echo_postproc_wf_gift_unset(phase_config):
     """A configuration loaded without the command line leaves GIFT unset (None)."""
     phase_config.workflow.gift_dimensionality = None
-    assert init_single_run_wf(_bold_file()) is not None
+    assert _echo_wf(_bold_file()) is not None
 
 
-def test_init_single_run_wf_respiration_warning(phase_config):
+def test_init_echo_postproc_wf_respiration_warning(phase_config):
     """--respiration without multiband slice timing is a warning, or an error if requested."""
     phase_config.workflow.respiration = True
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
     assert run_wf.get_node('bold_confounds_wf.phase_resp') is None
 
     phase_config.workflow.err_on_warn = True
     with pytest.raises(RuntimeError, match='--respiration was requested'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_no_carpet_transform(phase_config):
+def test_init_echo_postproc_wf_no_carpet_transform(phase_config):
     """Without fMRIPrep's MNI152NLin2009cAsym transform, there are no carpet plots."""
     anat_dir = config.execution.derivatives['fmriprep'] / 'sub-01' / 'anat'
     (anat_dir / 'sub-01_from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5').unlink()
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
     assert run_wf.get_node('jolt_carpet_wf') is None
     assert run_wf.get_node('ds_jolt_func') is not None
 
     phase_config.workflow.err_on_warn = True
     with pytest.raises(RuntimeError, match='No carpet plots'):
-        init_single_run_wf(_bold_file())
+        _echo_wf(_bold_file())
 
 
-def test_init_single_run_wf_epi_qsm_without_aseg(phase_config):
+def test_init_echo_postproc_wf_epi_qsm_without_aseg(phase_config):
     """Without FreeSurfer's segmentation from fMRIPrep, the reportlet has no outlines."""
     phase_config.workflow.epi_qsm = True
     _set_metadata(MagneticFieldStrength=3)
     deriv_dir = phase_config.execution.derivatives['fmriprep']
     (deriv_dir / 'sub-01' / 'anat' / 'sub-01_desc-aseg_dseg.nii.gz').unlink()
     _reset_layout()
-    run_wf = init_single_run_wf(_bold_file())
+    run_wf = _echo_wf(_bold_file())
 
     assert run_wf.get_node('epi_qsm_plot') is not None
     assert run_wf.get_node('resample_aseg') is None
@@ -696,3 +909,31 @@ def test_aseg_transforms():
     assert _aseg_transforms(template, run_inputs) == (['to-MNI.h5'], [False])
     assert _aseg_transforms(func, SimpleNamespace(anat={}, coreg_chain=('a.txt',))) is None
     assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None
+
+
+def test_init_phase_regression_wf_keeps_unwrapped_phase():
+    """The unwrapped phase reaches detrending without a round trip that would wrap it."""
+    from fmripost_phase.workflows.regression import init_phase_regression_wf
+
+    wf = init_phase_regression_wf(
+        '/data/sub-01_task-rest_part-mag_bold.nii.gz',
+        {'RepetitionTime': 2.0},
+    )
+    assert _edges(wf)[('inputnode', 'detrend_phase')] == [('phase', 'phase')]
+    for node in ('convert_to_cartesian', 'apply_motion_correction', 'convert_to_polar'):
+        assert wf.get_node(node) is None
+
+
+def test_run_echoes_selected_echo_order(tmp_path):
+    """The echoes of a run are in echo order, not name order, for joint unwrapping."""
+    for echo in range(1, 11):
+        (tmp_path / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz').touch()
+
+    bold_file = str(tmp_path / 'sub-01_task-rest_echo-10_part-mag_bold.nii.gz')
+    echoes = _run_echoes_selected(bold_file)
+    assert echoes == [
+        str(tmp_path / f'sub-01_task-rest_echo-{echo}_part-mag_bold.nii.gz')
+        for echo in range(1, 11)
+    ]
+    # A selection keeps that order
+    assert _run_echoes_selected(bold_file, [bold_file, echoes[1]]) == [echoes[1], bold_file]

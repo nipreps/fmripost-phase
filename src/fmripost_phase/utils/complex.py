@@ -27,19 +27,6 @@ import numpy as np
 from nilearn.image import load_img
 
 
-def imgs_to_complex(mag, phase):
-    """Combine magnitude and phase images into a complex-valued nifti image."""
-    mag = load_img(mag)
-    phase = load_img(phase)
-    # Convert to radians to be extra safe
-    phase = to_radians(phase)
-    mag_data = mag.get_fdata()
-    phase_data = phase.get_fdata()
-    comp_data = to_complex(mag_data, phase_data)
-    comp_img = nb.Nifti1Image(comp_data, mag.affine)
-    return comp_img
-
-
 def split_complex(comp_img):
     """Split a complex-valued nifti image into magnitude and phase images."""
     comp_img = load_img(comp_img)
@@ -182,38 +169,3 @@ def to_imag(mag, phase):
     comp = to_complex(mag, phase)
     imag = comp.imag
     return imag
-
-
-def to_radians(in_file):
-    """Ensure that phase images are in a usable range for unwrapping [0, 2pi).
-
-    Adapted from
-    https://github.com/poldracklab/sdcflows/blob/
-    659c2508ecef810c3acadbe808560b44d22801f9/sdcflows/interfaces/fmap.py#L94
-
-    From the FUGUE User guide::
-
-        If you have separate phase volumes that are in integer format then do:
-
-        fslmaths orig_phase0 -mul 3.14159 -div 2048 phase0_rad -odt float
-        fslmaths orig_phase1 -mul 3.14159 -div 2048 phase1_rad -odt float
-
-        Note that the value of 2048 needs to be adjusted for each different
-        site/scanner/sequence in order to be correct. The final range of the
-        phase0_rad image should be approximately 0 to 6.28. If this is not the
-        case then this scaling is wrong. If you have separate phase volumes are
-        not in integer format, you must still check that the units are in
-        radians, and if not scale them appropriately using fslmaths.
-    """
-    import os
-
-    phase_img = nb.load(in_file)
-    phase_data = phase_img.get_fdata()
-    imax = phase_data.max()
-    imin = phase_data.min()
-    scaled = (phase_data - imin) / (imax - imin)
-    rad_data = 2 * np.pi * scaled
-    out_img = nb.Nifti1Image(rad_data, phase_img.affine, phase_img.header)
-    out_file = os.path.abspath('phase_radians.nii.gz')
-    out_img.to_filename(out_file)
-    return out_file

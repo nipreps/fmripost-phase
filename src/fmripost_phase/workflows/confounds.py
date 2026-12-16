@@ -51,8 +51,10 @@ def init_bold_confs_wf(
     for convenience.
     The magnitude (``inputnode.magnitude``) and phase (``inputnode.phase``) series in
     BOLD reference space must have gone through the same transforms; in
-    :func:`~fmripost_phase.workflows.base.init_single_run_wf`, they are resampled together
-    as real and imaginary parts, and the phase is then unwrapped in space.
+    :func:`~fmripost_phase.workflows.base.init_to_boldref_wf`, they are resampled
+    together as real and imaginary parts, and
+    :func:`~fmripost_phase.workflows.base.init_unwrap_wf` then unwraps the phase in space
+    (across echoes, with several) and over time.
 
     Parameters
     ----------
@@ -83,7 +85,7 @@ def init_bold_confs_wf(
 
 HighCor confounds [@highcor] were calculated from the magnitude and phase data in BOLD
 reference space (resampled through their real and imaginary parts, with the phase then
-unwrapped in space), after the removal of non-steady-state volumes.
+unwrapped in space and over time), after the removal of non-steady-state volumes.
 The phase of every voxel was unwrapped in time and linearly detrended, both series were
 high-pass filtered with a discrete cosine basis (128 s cutoff), and the Pearson correlation
 between the magnitude and phase time series was calculated in every voxel of the brain
