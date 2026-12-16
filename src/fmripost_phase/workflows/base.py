@@ -312,7 +312,6 @@ def init_single_run_wf(bold_file, selected=None):
     """
     import nibabel as nb
     from bids.utils import listify
-    from fmriprep.utils.bids import dismiss_echo
     from fmriprep.utils.misc import estimate_bold_mem_usage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
@@ -1175,7 +1174,7 @@ def init_single_run_wf(bold_file, selected=None):
                         DerivativesDataSink(
                             desc='EPIQSM',
                             datatype='figures',
-                            dismiss_entities=dismiss_echo(),
+                            dismiss_entities=['echo'],
                         ),
                         name='ds_report_epi_qsm',
                         run_without_submitting=True,
