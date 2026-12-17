@@ -34,7 +34,6 @@ from nipype.interfaces.base import (
     isdefined,
     traits,
 )
-from nipype.utils.filemanip import fname_presuffix
 
 
 class GatherConfoundsInputSpec(BaseInterfaceInputSpec):
@@ -150,40 +149,3 @@ def _gather_confounds(
     confounds_data.to_csv(combined_out, sep='\t', index=False, na_rep='n/a')
 
     return combined_out, confounds_list
-
-
-class _FilterDroppedInputSpec(BaseInterfaceInputSpec):
-    in_file = File(exists=True, desc='input CompCor metadata')
-
-
-class _FilterDroppedOutputSpec(TraitedSpec):
-    out_file = File(desc='filtered CompCor metadata')
-
-
-class FilterDropped(SimpleInterface):
-    """Filter dropped components from CompCor metadata files.
-
-    Uses the boolean ``retained`` column to identify rows to keep or filter.
-    Copied from fMRIPrep's ``fmriprep.interfaces.confounds.FilterDropped``.
-    """
-
-    input_spec = _FilterDroppedInputSpec
-    output_spec = _FilterDroppedOutputSpec
-
-    def _run_interface(self, runtime):
-        self._results['out_file'] = fname_presuffix(
-            self.inputs.in_file,
-            suffix='_filtered',
-            use_ext=True,
-            newpath=runtime.cwd,
-        )
-
-        metadata = pd.read_csv(self.inputs.in_file, sep='\t')
-        metadata[metadata.retained].to_csv(
-            self._results['out_file'],
-            sep='\t',
-            index=False,
-            na_rep='n/a',
-        )
-
-        return runtime
