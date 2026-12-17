@@ -22,7 +22,7 @@ dependencies = [
   "codecarbon >= 2",
   # fMRIPrep moved development from master (now a stub branch) to main
   "fmriprep >= 26.0.0rc1",
-  "fmripost >= 0.1.0",
+  "fmripost >= 0.2.0",
   "matplotlib >= 3.10",
   "migas >= 0.4.0",
   "msgspec >= 0.19",
