@@ -1413,7 +1413,7 @@ def init_magnitude_stc_wf(*, metadata, stc, skip_vols, name='mag_stc_wf'):
     stc_file
         Slice-timing corrected magnitude series.
     """
-    from fmriprep.workflows.bold.stc import TShift
+    from fmripost.interfaces.afni import TShift
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.header import CopyXForm
 
