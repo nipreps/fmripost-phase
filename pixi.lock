@@ -253,7 +253,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
       - pypi: https://files.pythonhosted.org/packages/03/78/1731da44c2291dfb8a012ee5b55599f9a86c15acc777c3ca4f6b60d2beed/nipost-0.4.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/06/2d/ed933f51fb38d0a4e72e2fa148aafcb5a0158a96f115639f1693f4af782e/nvidia_ml_py-13.620.70-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/07/c6/32ce7a8205177795d00f0d9a485eaba8a53b9f497ce9577139e33386491b/smriprep-0.21.0-py3-none-any.whl
@@ -595,7 +595,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
       - pypi: https://files.pythonhosted.org/packages/03/78/1731da44c2291dfb8a012ee5b55599f9a86c15acc777c3ca4f6b60d2beed/nipost-0.4.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/06/2d/ed933f51fb38d0a4e72e2fa148aafcb5a0158a96f115639f1693f4af782e/nvidia_ml_py-13.620.70-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/07/c6/32ce7a8205177795d00f0d9a485eaba8a53b9f497ce9577139e33386491b/smriprep-0.21.0-py3-none-any.whl
@@ -812,7 +812,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.14-9_cp314.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/03/78/1731da44c2291dfb8a012ee5b55599f9a86c15acc777c3ca4f6b60d2beed/nipost-0.4.0-py3-none-any.whl
@@ -1192,7 +1192,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
       - pypi: https://files.pythonhosted.org/packages/03/78/1731da44c2291dfb8a012ee5b55599f9a86c15acc777c3ca4f6b60d2beed/nipost-0.4.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/06/2d/ed933f51fb38d0a4e72e2fa148aafcb5a0158a96f115639f1693f4af782e/nvidia_ml_py-13.620.70-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/07/c6/32ce7a8205177795d00f0d9a485eaba8a53b9f497ce9577139e33386491b/smriprep-0.21.0-py3-none-any.whl
@@ -1321,7 +1321,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.14-9_cp314.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+      - pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
       - pypi: https://files.pythonhosted.org/packages/03/78/1731da44c2291dfb8a012ee5b55599f9a86c15acc777c3ca4f6b60d2beed/nipost-0.4.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/06/2d/ed933f51fb38d0a4e72e2fa148aafcb5a0158a96f115639f1693f4af782e/nvidia_ml_py-13.620.70-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/07/c6/32ce7a8205177795d00f0d9a485eaba8a53b9f497ce9577139e33386491b/smriprep-0.21.0-py3-none-any.whl
@@ -7403,9 +7403,9 @@ packages:
   - toml>=0.10
   - warpkit>=1.5.0
   requires_python: '>=3.13'
-- pypi: git+https://github.com/nipreps/fmripost.git?rev=main#afecb96b3b74318cdd3a095320457f765854a0ea
+- pypi: git+https://github.com/nipreps/fmripost.git?rev=main#d8d9143aabf0794cc048abd2733c26ab0de82897
   name: fmripost
-  version: 0.1.dev3+gafecb96b3
+  version: 0.1.dev4+gd8d9143aa
   requires_dist:
   - acres
   - fmriprep>=26.0.0
