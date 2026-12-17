@@ -1,9 +1,8 @@
 """What fMRIPost-Phase processes.
 
-The modules shared by the fMRIPost pipelines (:mod:`~fmripost_phase.utils.collect`,
-:mod:`~fmripost_phase.utils.planning`, :mod:`~fmripost_phase.utils.fmriprep_records`,
-:mod:`~fmripost_phase.interfaces.nipost` and :mod:`~fmripost_phase.workflows.resampling`)
-are the same in every pipeline. What differs between pipelines is set here.
+The code shared by the fMRIPost pipelines is in the :mod:`fmripost` package, which
+takes what differs between pipelines as arguments. Those values are set here, and
+passed to it by :mod:`fmripost_phase.workflows.runs` and :mod:`fmripost_phase.workflows.base`.
 
 fMRIPost-Phase processes the raw magnitude and phase data of each run in the run's
 BOLD reference space, and resamples its derivatives from there (or from the raw data)

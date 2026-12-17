@@ -544,7 +544,7 @@ def test_qsm_temporal_mean(tmp_path):
 
 def _distorted_box(tmp_path, pe_dir, hz=30):
     """A box mask on a raw grid, and the same box after fMRIPrep's distortion correction."""
-    from fmripost_phase.interfaces.nipost import NiPostResample
+    from fmripost.interfaces.nipost import NiPostResample
 
     shape = (32, 36, 20)
     # LAS, as from most scanners, so the phase-encoding polarity is flipped by nipost

@@ -35,13 +35,13 @@ a hard-limited memory-scope.
 def build_workflow(config_file, retval):
     """Create the Nipype Workflow that supports the whole execution graph."""
 
+    from fmripost.utils.bids import check_pipeline_version
+    from fmripost.utils.misc import check_deps
     from niworkflows.utils.bids import collect_participants
 
     from fmripost_phase import config
     from fmripost_phase.data import load as load_data
     from fmripost_phase.reports.core import generate_reports
-    from fmripost_phase.utils.bids import check_pipeline_version
-    from fmripost_phase.utils.misc import check_deps
     from fmripost_phase.workflows.base import init_fmripost_phase_wf
 
     config.load(config_file)

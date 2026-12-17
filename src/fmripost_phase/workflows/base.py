@@ -138,13 +138,13 @@ def init_single_subject_wf(subject_id: str):
     6.  Resample phase derivatives to the requested output spaces.
 
     """
+    from fmripost.utils.collect import drop_echo
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.bids import BIDSInfo
     from niworkflows.interfaces.nilearn import NILEARN_VERSION
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.reportlets import AboutSummary, SubjectSummary
-    from fmripost_phase.utils.collect import drop_echo
 
     spaces = config.workflow.spaces
 
@@ -293,7 +293,7 @@ def init_single_run_wf(bold_file, selected=None):
     is postprocessed on its own. Its phase series is found in the raw dataset, and the
     run's fMRIPrep derivatives (head-motion and coregistration transforms, BOLD
     references and brain mask, fieldmap, confounds, and anatomical-to-template transforms)
-    are collected with *nipost* (:func:`~fmripost_phase.utils.collect.collect_run`).
+    are collected with *nipost* (:func:`~fmripost.utils.collect.collect_run`).
 
     The phase is never interpolated as a wrapped angle: the magnitude and phase are
     resampled into the run's BOLD reference space (the processing space,
@@ -312,6 +312,11 @@ def init_single_run_wf(bold_file, selected=None):
     """
     import nibabel as nb
     from bids.utils import listify
+    from fmripost.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost.utils.collect import collect_run
+    from fmripost.utils.misc import estimate_bold_mem_usage
+    from fmripost.utils.planning import get_output_spaces, plan_run
+    from fmripost.workflows.resampling import get_target_grid, init_bold_resample_wf
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from niworkflows.interfaces.header import ValidateImage
@@ -325,7 +330,6 @@ def init_single_run_wf(bold_file, selected=None):
     )
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.misc import DictToJSON
-    from fmripost_phase.interfaces.nipost import estimate_resample_mem_gb
     from fmripost_phase.interfaces.plotting import EPIQSMPlot
     from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
@@ -335,13 +339,10 @@ def init_single_run_wf(bold_file, selected=None):
         collect_raw_phase,
         collect_std2anat,
     )
-    from fmripost_phase.utils.collect import collect_run
-    from fmripost_phase.utils.misc import estimate_bold_mem_usage
-    from fmripost_phase.utils.planning import get_output_spaces, plan_run
+    from fmripost_phase.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
     from fmripost_phase.workflows.denoising import init_svht_wf
     from fmripost_phase.workflows.regression import init_phase_regression_wf
-    from fmripost_phase.workflows.resampling import get_target_grid, init_bold_resample_wf
     from fmripost_phase.workflows.runs import (
         fmriprep_dirs,
         log_run_inputs,
@@ -369,8 +370,12 @@ def init_single_run_wf(bold_file, selected=None):
     run_inputs = collect_run(
         bold_file,
         fmriprep_dirs=datasets,
+        processing_space=PROCESSING_SPACE,
+        required_references=REQUIRED_REFERENCES,
         references=output_spaces,
         filters=config.execution.bids_filters,
+        # FreeSurfer's segmentation, for the EPI-QSM reportlet
+        anat_extra=True,
     )
     log_run_inputs(run_inputs)
 
@@ -378,7 +383,14 @@ def init_single_run_wf(bold_file, selected=None):
     # the head-motion transforms, the BOLD reference and brain mask, the fieldmap that
     # fMRIPrep applied, and the transforms to each output space.
     # Each echo is resampled on its own, with fMRIPrep's head-motion transforms.
-    plan = plan_run(run_inputs, output_spaces, has_raw_bold=True, force_resample=True)
+    plan = plan_run(
+        run_inputs,
+        output_spaces,
+        processing_space=PROCESSING_SPACE,
+        required_references=REQUIRED_REFERENCES,
+        has_raw_bold=True,
+        force_resample=True,
+    )
     processing = plan.processing
 
     if config.workflow.dummy_scans is not None:
@@ -1270,7 +1282,7 @@ def _run_echoes_selected(bold_file, selected=None):
     ``selected`` is every raw BOLD file being processed; without it, every echo of the
     run is. A run without echoes is its own only echo.
     """
-    from fmripost_phase.utils.collect import first_echoes, run_echoes
+    from fmripost.utils.collect import first_echoes, run_echoes
 
     echoes = [str(path) for path in run_echoes(bold_file)]
     if selected is not None:
@@ -1310,8 +1322,9 @@ def _qsm_inputs(bold_file, metadata):
     ValueError
         If the field strength, or an echo time, is missing from the metadata.
     """
+    from fmripost.utils.collect import run_echoes
+
     from fmripost_phase.utils.bids import collect_raw_phase
-    from fmripost_phase.utils.collect import run_echoes
     from fmripost_phase.workflows.runs import warn_or_raise
 
     layout = config.execution.layout
@@ -1378,14 +1391,14 @@ def init_magnitude_stc_wf(*, metadata, stc, skip_vols, name='mag_stc_wf'):
 
     This mirrors fMRIPrep's ``init_bold_stc_wf`` (``fmriprep/workflows/bold/stc.py``),
     with the reference time and slice times of fMRIPrep's processing of the run, or of
-    ``--force slicetiming`` (see :func:`~fmripost_phase.utils.planning.resolve_stc`),
+    ``--force slicetiming`` (see :func:`~fmripost.utils.planning.resolve_stc`),
     instead of fMRIPrep's configuration.
 
     Parameters
     ----------
     metadata : :obj:`dict`
         Metadata of the raw magnitude series.
-    stc : :obj:`~fmripost_phase.utils.planning.StcDecision`
+    stc : :obj:`~fmripost.utils.planning.StcDecision`
         Slice-timing decision of the run, which must apply the correction.
     skip_vols : :obj:`int`
         Initial volumes 3dTshift ignores, as fMRIPrep passed them.
@@ -1445,12 +1458,12 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
 
     Parameters
     ----------
-    plan : :obj:`~fmripost_phase.utils.planning.SpacePlan`
+    plan : :obj:`~fmripost.utils.planning.SpacePlan`
         The plan of the output space (an anatomical or template space).
-    target : :obj:`~fmripost_phase.workflows.resampling.TargetGrid`
+    target : :obj:`~fmripost.workflows.resampling.TargetGrid`
         The grid of the output space
-        (see :func:`~fmripost_phase.workflows.resampling.get_target_grid`).
-    run_inputs : :obj:`~fmripost_phase.utils.collect.RunInputs`
+        (see :func:`~fmripost.workflows.resampling.get_target_grid`).
+    run_inputs : :obj:`~fmripost.utils.collect.RunInputs`
         The run's collected derivatives.
     mem_gb : :obj:`float`
         Memory estimate of the resampling node.
@@ -1465,9 +1478,8 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
     out_file
         Series in the output space.
     """
+    from fmripost.interfaces.nipost import NiPostResampleImage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-
-    from fmripost_phase.interfaces.nipost import NiPostResampleImage
 
     if plan.kind == 'func':
         raise ValueError(f'{plan.key} is the BOLD reference space: there is nothing to resample.')
@@ -1515,7 +1527,7 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
 def _space_name(space_plan):
     """Name an output space in the methods boilerplate.
 
-    >>> from fmripost_phase.utils.planning import SpacePlan
+    >>> from fmripost.utils.planning import SpacePlan
     >>> _space_name(SpacePlan('func', {}, 'generate', 'func'))
     'the BOLD reference space'
     >>> _space_name(SpacePlan('MNI152NLin6Asym', {'res': '2'}, 'generate', 'template'))
