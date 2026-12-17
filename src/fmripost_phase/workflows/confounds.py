@@ -361,7 +361,7 @@ def init_carpetplot_wf(
     out_carpetplot
         Path of the generated SVG file
     """
-    from fmriprep.interfaces.confounds import FMRISummary
+    from fmripost.interfaces.confounds import FMRISummary
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
