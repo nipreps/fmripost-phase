@@ -176,13 +176,15 @@ def test_init_single_run_wf_resampling(phase_config):
     [coreg_xfm] = jolt_t1w.inputs.coreg_xfms
     assert coreg_xfm.endswith('_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt')
     jolt_mni = _resample(run_wf, 'jolt_MNI152NLin6Asym_res_2_wf')
-    assert jolt_mni.inputs.anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
+    [anat2std_xfm] = jolt_mni.inputs.anat2target_xfms
+    assert anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
 
     # Derivatives of the BOLD reference space are resampled from there, without head motion
     warp = _resample(run_wf, 'phaseDenoised_MNI152NLin6Asym_res_2_wf')
     coreg_xfm, anat2std_xfm = warp.inputs.transforms
     assert coreg_xfm.endswith('_desc-coreg_xfm.txt')
     assert anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
+    assert warp.inputs.inverse == [False, False]
     assert warp.inputs.order == 3
     assert warp.inputs.output_dtype == 'float32'
 
@@ -629,7 +631,6 @@ def test_init_single_run_wf_ignore_slicetiming(phase_config):
         ('retroicor', True, 'RETROICOR'),
         ('unwrap_phase', True, '--unwrap'),
         ('gift_dimensionality', 5, 'GIFT'),
-        ('cifti_output', '91k', '--cifti-output 91k'),
     ],
 )
 def test_init_single_run_wf_not_implemented(phase_config, setting, value, match):
@@ -681,18 +682,203 @@ def test_init_single_run_wf_epi_qsm_without_aseg(phase_config):
     assert run_wf.get_node('resample_aseg') is None
 
 
+@pytest.fixture
+def surface_plans(monkeypatch):
+    """Plan fsnative and CIFTI (fsLR, 91k) output spaces, with fake surface workflows.
+
+    The mock dataset has no surfaces, so ``plan_run`` adds the surface plans to the plan
+    of the mock run, and the surface and CIFTI workflows are stand-ins that record their
+    arguments. ``internal_anat`` makes the anatomical reference internal.
+    """
+    from dataclasses import replace
+
+    from fmripost.utils import planning
+    from fmripost.utils.planning import RunPlan, SpacePlan
+    from fmripost.workflows import surfaces
+    from nipype.interfaces import utility as niu
+    from nipype.pipeline import engine as pe
+
+    calls = {'surface': [], 'cifti': [], 'internal_anat': False}
+    plan_run = planning.plan_run
+
+    def _plan_run(*args, **kwargs):
+        run_plan = plan_run(*args, **kwargs)
+        spaces = list(run_plan.spaces)
+        [anat] = [space_plan for space_plan in spaces if space_plan.kind == 'anat']
+        [mni] = [space_plan for space_plan in spaces if space_plan.kind == 'template']
+        if calls['internal_anat']:
+            spaces[spaces.index(anat)] = replace(anat, internal=True)
+
+        fsnative = SpacePlan('fsnative', {}, 'generate', 'surface', depends_on=(anat.key,))
+        fslr = SpacePlan(
+            'fsLR',
+            {'den': '32k'},
+            'generate',
+            'surface',
+            internal=True,
+            depends_on=(anat.key,),
+        )
+        cifti = SpacePlan(
+            'fsLR',
+            {'den': '91k'},
+            'generate',
+            'cifti',
+            depends_on=(fslr.key, mni.key),
+        )
+        return RunPlan(
+            spaces=(*spaces, fsnative, fslr, cifti),
+            processing_key=run_plan.processing_key,
+        )
+
+    def _fake_wf(kind, fields):
+        def _init(**kwargs):
+            calls[kind].append(kwargs)
+            workflow = pe.Workflow(name=kwargs['name'])
+            inputnode = pe.Node(
+                niu.IdentityInterface(fields=['bold_anat', 'bold_std']),
+                name='inputnode',
+            )
+            outputnode = pe.Node(niu.IdentityInterface(fields=fields), name='outputnode')
+            workflow.connect([(inputnode, outputnode, [('bold_anat', fields[0])])])
+            return workflow
+
+        return _init
+
+    monkeypatch.setattr(planning, 'plan_run', _plan_run)
+    monkeypatch.setattr(surfaces, 'init_bold_surface_wf', _fake_wf('surface', ['bold_gifti']))
+    monkeypatch.setattr(
+        surfaces,
+        'init_bold_cifti_wf',
+        _fake_wf('cifti', ['bold_cifti', 'cifti_metadata']),
+    )
+    return calls
+
+
+def _inputs_from(run_wf, node_name):
+    """The (node, field) pairs connected to a node or nested workflow of the run's workflow.
+
+    The inputs of a nested workflow are named after its inner node (``inputnode.x``).
+    """
+    [node] = [node for node in run_wf._graph.nodes if node.name == node_name]
+    return {
+        dest: (src_node.name, src)
+        for src_node in run_wf._graph.predecessors(node)
+        for src, dest in run_wf._graph.get_edge_data(src_node, node)['connect']
+    }
+
+
+def test_init_single_run_wf_surfaces(phase_config, surface_plans):
+    """Series and maps are sampled on surfaces and in CIFTI, but not the phase change."""
+    run_wf = init_single_run_wf(_bold_file())
+    names = run_wf.list_node_names()
+
+    # Series on fsnative, from the series in the anatomical reference
+    ds_jolt = run_wf.get_node('ds_jolt_fsnative')
+    assert ds_jolt.inputs.hemi == ['L', 'R']
+    assert ds_jolt.inputs.space == 'fsnative'
+    assert ds_jolt.inputs.part == 'phase'
+    assert ds_jolt.inputs.desc == 'jolt'
+    assert _inputs_from(run_wf, 'jolt_fsnative_wf') == {
+        'inputnode.bold_anat': ('jolt_T1w_wf', 'outputnode.bold'),
+    }
+    assert _inputs_from(run_wf, 'ds_jolt_fsnative')['in_file'] == (
+        'jolt_fsnative_wf',
+        'outputnode.bold_gifti',
+    )
+
+    # Series in CIFTI, from the anatomical reference and CIFTI's template
+    ds_cifti = run_wf.get_node('ds_jolt_fsLR_den_91k')
+    assert ds_cifti.inputs.density == '91k'
+    assert _inputs_from(run_wf, 'jolt_fsLR_den_91k_wf') == {
+        'inputnode.bold_anat': ('jolt_T1w_wf', 'outputnode.bold'),
+        'inputnode.bold_std': ('jolt_MNI152NLin6Asym_res_2_wf', 'outputnode.bold'),
+    }
+    assert _inputs_from(run_wf, 'ds_jolt_fsLR_den_91k')['meta_dict'] == (
+        'jolt_fsLR_den_91k_meta',
+        'meta_dict',
+    )
+    series = {call['name']: call for call in surface_plans['cifti']}
+    assert series['jolt_fsLR_den_91k_wf']['repetition_time'] == 2.0
+
+    # The phase change wraps, so it is not sampled; the fraction near wrapping is a map
+    assert not [name for name in names if name.startswith('ds_deltaPhase_fs')]
+    assert _inputs_from(run_wf, 'ds_deltaPhaseWrap_fsnative')['in_file'] == (
+        'deltaPhaseWrap_fsnative_shape_gifti',
+        'out_files',
+    )
+    assert _inputs_from(run_wf, 'deltaPhaseWrap_fsnative_wf') == {
+        'inputnode.bold_anat': ('delta_phase_T1w', 'wrap_fraction'),
+    }
+    assert series['deltaPhaseWrap_fsLR_den_91k_wf']['repetition_time'] is None
+    assert run_wf.get_node('ds_deltaPhaseWrap_fsLR_den_91k').inputs.suffix == 'boldmap'
+
+    # The internal fsLR surfaces are only used for CIFTI
+    assert not [name for name in names if 'fsLR_den_32k' in name]
+    assert 'Connectome Workbench' in run_wf.__postdesc__
+
+
+def test_init_single_run_wf_surfaces_internal_anat(phase_config, surface_plans):
+    """An internal anatomical reference is computed for the surfaces, but not written."""
+    surface_plans['internal_anat'] = True
+    phase_config.workflow.epi_qsm = True
+    _set_metadata(MagneticFieldStrength=3)
+    run_wf = init_single_run_wf(_bold_file())
+    names = run_wf.list_node_names()
+
+    assert run_wf.get_node('jolt_T1w_wf') is not None
+    assert not [name for name in names if name.startswith('ds_') and name.endswith('_T1w')]
+    assert run_wf.get_node('ds_jolt_fsnative') is not None
+
+    # EPI-QSM in the anatomical reference, sampled on the surfaces as a map
+    assert _inputs_from(run_wf, 'EPIQSM_fsnative_wf') == {
+        'inputnode.bold_anat': ('qsm_mean_T1w', 'out_file'),
+    }
+    ds_epi_qsm = run_wf.get_node('ds_EPIQSM_fsnative')
+    assert ds_epi_qsm.inputs.suffix == 'Chimap'
+    assert run_wf.get_node('ds_EPIQSM_fsLR_den_91k') is not None
+    # The EPI-QSM reportlet stays in a volume output space
+    assert run_wf.get_node('epi_qsm_plot') is not None
+
+
+def test_cifti_sidecar(tmp_path):
+    """The CIFTI metadata are added to the sidecar's."""
+    from fmripost_phase.workflows.base import _cifti_sidecar
+
+    metadata_file = tmp_path / 'cifti.json'
+    metadata_file.write_text(json.dumps({'Density': '91k', 'Units': 'none'}))
+    meta = _cifti_sidecar(str(metadata_file), {'Units': 'rad', 'Sources': ['a']})
+    assert meta == {'Density': '91k', 'Units': 'rad', 'Sources': ['a']}
+
+
 def test_aseg_transforms():
     """fMRIPrep's transforms for its segmentation, in each kind of output space."""
     from types import SimpleNamespace
 
+    from fmripost.utils.planning import SpacePlan
+
     from fmripost_phase.workflows.base import _aseg_transforms
 
     run_inputs = SimpleNamespace(anat={'aseg': 'aseg.nii.gz'}, coreg_chain=('a.txt', 'b.txt'))
-    func = SimpleNamespace(kind='func', anat2std=None)
-    anat = SimpleNamespace(kind='anat', anat2std=None)
-    template = SimpleNamespace(kind='template', anat2std='to-MNI.h5')
+    func = SpacePlan('func', {}, 'generate', 'func')
+    anat = SpacePlan('T1w', {}, 'generate', 'anat')
+    template = SpacePlan('MNI152NLin6Asym', {}, 'generate', 'template', anat2std='to-MNI.h5')
+    # A chain of two transforms, the first inverted
+    chained = SpacePlan(
+        'MNIPediatricAsym',
+        {'cohort': '1'},
+        'generate',
+        'template',
+        anat2target=('from-MNIPediatricAsym_to-T1w.h5', 'to-MNI.h5'),
+        anat2target_inverse=(True, False),
+    )
+    no_chain = SpacePlan('MNI152NLin6Asym', {}, 'generate', 'template')
     assert _aseg_transforms(func, run_inputs) == (['a.txt', 'b.txt'], [True, True])
     assert _aseg_transforms(anat, run_inputs) == (['identity'], [False])
     assert _aseg_transforms(template, run_inputs) == (['to-MNI.h5'], [False])
+    assert _aseg_transforms(chained, run_inputs) == (
+        ['from-MNIPediatricAsym_to-T1w.h5', 'to-MNI.h5'],
+        [True, False],
+    )
+    assert _aseg_transforms(no_chain, run_inputs) is None
     assert _aseg_transforms(func, SimpleNamespace(anat={}, coreg_chain=('a.txt',))) is None
     assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None

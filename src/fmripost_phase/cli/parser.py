@@ -525,9 +525,9 @@ def _build_parser(**kwargs):
         choices=('91k', '170k'),
         type=str,
         help=(
-            'Write CIFTI outputs at this number of grayordinates (default: 91k). '
-            'Not implemented yet: the phase derivatives are computed from the raw data, '
-            'and fMRIPost-Phase cannot sample them on the cortical surface.'
+            'Write CIFTI outputs at this number of grayordinates (default: 91k): the '
+            'derivatives are sampled on the cortical surface, as fMRIPrep samples its '
+            'BOLD series. The phase change (desc-deltaPhase), which wraps, is not.'
         ),
     )
     g_conf.add_argument(
