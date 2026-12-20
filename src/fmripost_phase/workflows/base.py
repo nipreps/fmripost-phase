@@ -354,7 +354,8 @@ def init_single_run_wf(bold_file, selected=None):
 
     _check_unsupported_options()
 
-    output_spaces = get_output_spaces(config.workflow.spaces)
+    output_spaces = get_output_spaces(config.workflow.spaces, allow_surfaces=True)
+    cifti_density = config.workflow.cifti_output or None
     omp_nthreads = config.nipype.omp_nthreads
 
     workflow = Workflow(name=_get_wf_name(bold_file, 'single_run'))
@@ -373,6 +374,7 @@ def init_single_run_wf(bold_file, selected=None):
         processing_space=PROCESSING_SPACE,
         required_references=REQUIRED_REFERENCES,
         references=output_spaces,
+        cifti_density=cifti_density,
         filters=config.execution.bids_filters,
         # FreeSurfer's segmentation, for the EPI-QSM reportlet
         anat_extra=True,
@@ -382,14 +384,17 @@ def init_single_run_wf(bold_file, selected=None):
     # Every space is generated from the raw data, so its derivatives are checked here:
     # the head-motion transforms, the BOLD reference and brain mask, the fieldmap that
     # fMRIPrep applied, and the transforms to each output space.
-    # Each echo is resampled on its own, with fMRIPrep's head-motion transforms.
+    # Each echo is resampled on its own, with fMRIPrep's head-motion transforms, so the
+    # echoes of a multi-echo run are never combined.
     plan = plan_run(
         run_inputs,
         output_spaces,
         processing_space=PROCESSING_SPACE,
         required_references=REQUIRED_REFERENCES,
         has_raw_bold=True,
+        combine_echoes=False,
         force_resample=True,
+        cifti_density=cifti_density,
     )
     processing = plan.processing
 
@@ -1001,10 +1006,7 @@ def init_single_run_wf(bold_file, selected=None):
             sources += [run_inputs.run2fmap, *listify(run_inputs.fieldmap['coeffs'])]
 
         if space_plan.kind != 'func':
-            sources += list(run_inputs.coreg_chain)
-
-        if space_plan.kind == 'template':
-            sources.append(space_plan.anat2std)
+            sources += [*run_inputs.coreg_chain, *space_plan.anat_chain[0]]
 
         return {
             **description,
@@ -1065,15 +1067,23 @@ def init_single_run_wf(bold_file, selected=None):
         )
         fd_thresh = None
 
-    # The EPI-QSM reportlet shows the map in one space: the BOLD reference space if it
-    # is written, the first output space otherwise
+    # Every volume space the derivatives are written in, and the internal ones that
+    # surfaces and CIFTI are sampled from (the anatomical reference, CIFTI's template)
+    volume_plans = _volume_plans(plan)
+    volume_outputs = [space_plan for space_plan in volume_plans if not space_plan.internal]
+
+    # The EPI-QSM reportlet shows the map in one volume space: the BOLD reference space
+    # if it is written, the first volume output space otherwise
     report_plan = next(
-        (space_plan for space_plan in plan.outputs if space_plan.kind == 'func'),
-        plan.outputs[0] if plan.outputs else None,
+        (space_plan for space_plan in volume_outputs if space_plan.kind == 'func'),
+        volume_outputs[0] if volume_outputs else None,
     )
 
-    # Write out the derivatives in every output space
-    for space_plan in plan.outputs:
+    # Each derivative in each volume space, as a (node, field) pair, by space key
+    volume_sources = {derivative: {} for derivative in [*derivatives, 'EPIQSM', 'deltaPhaseWrap']}
+
+    # Write out the derivatives in every volume output space
+    for space_plan in volume_plans:
         slug = space_slug(space_plan)
         for derivative in derivatives:
             # The node that computes the phase change in this space, if any
@@ -1116,6 +1126,10 @@ def init_single_run_wf(bold_file, selected=None):
                 ])  # fmt:skip
                 source = (deriv_space_wf, 'outputnode.out_file')
 
+            volume_sources[derivative][space_plan.key] = source
+            if delta_node is not None:
+                volume_sources['deltaPhaseWrap'][space_plan.key] = (delta_node, 'wrap_fraction')
+
             if derivative == 'fQSM' and config.workflow.epi_qsm:
                 # EPI-QSM: the temporal mean of the susceptibility series in this space,
                 # over the volumes whose mask (resampled alike) contains each voxel
@@ -1139,20 +1153,28 @@ def init_single_run_wf(bold_file, selected=None):
                     qsm_mean.inputs.fd_thresh = fd_thresh
                     qsm_mean.inputs.confounds_file = run_inputs.confounds
 
-                ds_epi_qsm = pe.Node(
-                    DerivativesDataSink(
-                        compress=True,
-                        **space_plan.entities,
-                        **derivative_metadata['fQSM'],
-                    ),
-                    name=f'ds_EPIQSM_{slug}',
-                )
                 workflow.connect([
                     (qsm_series, masks_space_wf, [('volume_masks', 'inputnode.bold_minimal')]),
                     (source[0], qsm_mean, [(source[1], 'in_file')]),
                     (masks_space_wf, qsm_mean, [('outputnode.bold', 'mask_file')]),
-                    (qsm_mean, ds_epi_qsm, [('out_file', 'in_file'), ('out_meta', 'meta_dict')]),
                 ])  # fmt:skip
+                volume_sources['EPIQSM'][space_plan.key] = (qsm_mean, 'out_file')
+
+                if not space_plan.internal:
+                    ds_epi_qsm = pe.Node(
+                        DerivativesDataSink(
+                            compress=True,
+                            **space_plan.entities,
+                            **derivative_metadata['fQSM'],
+                        ),
+                        name=f'ds_EPIQSM_{slug}',
+                    )
+                    workflow.connect([
+                        (qsm_mean, ds_epi_qsm, [
+                            ('out_file', 'in_file'),
+                            ('out_meta', 'meta_dict'),
+                        ]),
+                    ])  # fmt:skip
 
                 if space_plan is report_plan:
                     epi_qsm_plot = pe.Node(EPIQSMPlot(), name='epi_qsm_plot')
@@ -1199,7 +1221,7 @@ def init_single_run_wf(bold_file, selected=None):
                         (epi_qsm_plot, ds_report_epi_qsm, [('out_report', 'in_file')]),
                     ])  # fmt:skip
 
-            if derivative not in written:
+            if derivative not in written or space_plan.internal:
                 continue
 
             ds_deriv = pe.Node(
@@ -1233,6 +1255,58 @@ def init_single_run_wf(bold_file, selected=None):
                     name=f'ds_deltaPhaseWrap_{slug}',
                 )
                 workflow.connect([(delta_node, ds_wrap, [('wrap_fraction', 'in_file')])])
+
+    # Surfaces and CIFTI are sampled from the derivatives in the anatomical reference
+    # (and, for CIFTI's subcortical structures, in its template). The phase change wraps,
+    # so it is not sampled; the fraction of its volumes near wrapping is.
+    surface_outputs = [
+        space_plan for space_plan in plan.outputs if space_plan.kind in ('surface', 'cifti')
+    ]
+    surface_series = [d for d in written if d != 'deltaPhase']
+    if surface_outputs and 'deltaPhase' in written:
+        config.loggers.workflow.info(
+            'The phase change (desc-deltaPhase) wraps, so it is not sampled on surfaces or '
+            f'in CIFTI ({", ".join(space_plan.key for space_plan in surface_outputs)}).'
+        )
+
+    surface_maps = []
+    if qsm and config.workflow.epi_qsm:
+        surface_maps.append('EPIQSM')
+
+    if config.workflow.delta_phase:
+        surface_maps.append('deltaPhaseWrap')
+
+    for space_plan in surface_outputs:
+        for derivative in [*surface_series, *surface_maps]:
+            is_map = derivative in surface_maps
+            if derivative == 'EPIQSM':
+                sink_kwargs = dict(derivative_metadata['fQSM'])
+            elif derivative == 'deltaPhaseWrap':
+                sink_kwargs = {'desc': derivative, 'part': 'phase', 'suffix': 'boldmap'}
+            else:
+                sink_kwargs = {'desc': derivative, **derivative_metadata[derivative]}
+
+            meta = _sidecar(derivative, space_plan)
+            if is_map:
+                meta = {
+                    key: value
+                    for key, value in meta.items()
+                    if key not in ('RepetitionTime', 'SliceTimingCorrected')
+                }
+
+            _init_surface_output(
+                workflow,
+                plans=plan,
+                space_plan=space_plan,
+                sources=volume_sources[derivative],
+                run_inputs=run_inputs,
+                repetition_time=None if is_map else bold_metadata['RepetitionTime'],
+                sink_kwargs=sink_kwargs,
+                meta=meta,
+                name=f'{derivative}_{space_slug(space_plan)}',
+                omp_nthreads=omp_nthreads,
+                mem_gb=mem_gb['resampled'],
+            )
 
     # The run is described once, in the workflow of its first echo: the other echoes are
     # processed alike, and only the first reconstructs the susceptibility maps
@@ -1269,6 +1343,7 @@ def init_single_run_wf(bold_file, selected=None):
             [_space_name(space_plan) for space_plan in plan.outputs] if derivatives else [],
             fieldmap=run_inputs.fmap_id,
             delta_phase=bool(config.workflow.delta_phase),
+            surfaces=bool(surface_outputs) and bool(derivatives),
         )
     else:
         _clear_descriptions(workflow)
@@ -1376,15 +1451,6 @@ def _check_unsupported_options():
     if config.workflow.gift_dimensionality:
         raise NotImplementedError('GIFT ICA (--gift-dimensionality) is not yet implemented.')
 
-    if config.workflow.cifti_output:
-        raise NotImplementedError(
-            f'CIFTI outputs (--cifti-output {config.workflow.cifti_output}) are not '
-            'implemented: fMRIPost-Phase computes its derivatives from the raw magnitude '
-            'and phase data, and cannot sample them on the cortical surface, as fMRIPrep '
-            'does for its CIFTI outputs (whose BOLD series has no phase). Remove '
-            '--cifti-output, and request volumetric output spaces with --output-spaces.'
-        )
-
 
 def init_magnitude_stc_wf(*, metadata, stc, skip_vols, name='mag_stc_wf'):
     """Slice-timing correct the magnitude series, as fMRIPrep corrected the run.
@@ -1452,7 +1518,8 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
     """Resample a series of the run's BOLD reference space into another output space.
 
     The series is resampled in one step (cubic B-spline) with *nipost*, with fMRIPrep's
-    coregistration transforms and, for templates, its anatomical-to-template transform.
+    coregistration transforms and the planned chain from where they end to the space
+    (:func:`fmripost.workflows.maps.map_chain`).
     Head motion and susceptibility distortions were corrected when the series was
     resampled into the BOLD reference space, so neither is applied again.
 
@@ -1479,6 +1546,7 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
         Series in the output space.
     """
     from fmripost.interfaces.nipost import NiPostResampleImage
+    from fmripost.workflows.maps import map_chain
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     if plan.kind == 'func':
@@ -1488,12 +1556,14 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
     inputnode = pe.Node(niu.IdentityInterface(fields=['in_file']), name='inputnode')
     outputnode = pe.Node(niu.IdentityInterface(fields=['out_file']), name='outputnode')
 
-    transforms = list(run_inputs.coreg_chain)
-    if plan.kind == 'template':
-        transforms.append(plan.anat2std)
-
+    transforms, inverse = map_chain(run_inputs, 'func', plan)
     resample = pe.Node(
-        NiPostResampleImage(transforms=transforms, order=3, output_dtype='float32'),
+        NiPostResampleImage(
+            transforms=transforms,
+            inverse=inverse,
+            order=3,
+            output_dtype='float32',
+        ),
         name='resample',
         mem_gb=mem_gb,
     )
@@ -1522,6 +1592,167 @@ def init_boldref_warp_wf(*, plan, target, run_inputs, mem_gb=1.0, name='boldref_
         (resample, outputnode, [('out_file', 'out_file')]),
     ])  # fmt:skip
     return workflow
+
+
+def _volume_plans(plan):
+    """The volume spaces whose derivatives are computed, dependencies first.
+
+    These are the volume output spaces, and the internal spaces that surface and CIFTI
+    output spaces are sampled from: the anatomical reference and CIFTI's template.
+
+    >>> from fmripost.utils.planning import RunPlan, SpacePlan
+    >>> func = SpacePlan('func', {}, 'generate', 'func', internal=True)
+    >>> anat = SpacePlan('T1w', {}, 'generate', 'anat', internal=True)
+    >>> mni = SpacePlan('MNI152NLin6Asym', {'res': '2'}, 'generate', 'template')
+    >>> fslr = SpacePlan('fsLR', {'den': '32k'}, 'generate', 'surface', depends_on=('T1w',))
+    >>> plan = RunPlan(spaces=(func, anat, mni, fslr), processing_key='func')
+    >>> [space_plan.key for space_plan in _volume_plans(plan)]
+    ['T1w', 'MNI152NLin6Asym:res-2']
+    """
+    by_key = {space_plan.key: space_plan for space_plan in plan.spaces}
+    needed = set()
+    for space_plan in plan.outputs:
+        if space_plan.kind == 'cifti':
+            surface_key, *volume_keys = space_plan.depends_on
+            needed.update(by_key[surface_key].depends_on)
+            needed.update(volume_keys)
+        elif space_plan.kind == 'surface':
+            needed.update(space_plan.depends_on)
+        else:
+            needed.add(space_plan.key)
+
+    return [
+        space_plan
+        for space_plan in plan.topological()
+        if space_plan.key in needed and space_plan.kind not in ('surface', 'cifti')
+    ]
+
+
+def _init_surface_output(
+    workflow,
+    *,
+    plans,
+    space_plan,
+    sources,
+    run_inputs,
+    repetition_time,
+    sink_kwargs,
+    meta,
+    name,
+    omp_nthreads=1,
+    mem_gb=1.0,
+):
+    """Sample a derivative onto one surface or CIFTI output space, and write it.
+
+    The derivative is sampled from its volumes in the anatomical reference (and, for
+    CIFTI's subcortical structures, in CIFTI's template), with *fMRIPost*'s surface
+    workflows (:mod:`fmripost.workflows.surfaces`). Every space of fMRIPost-Phase is
+    generated, so the surfaces are too.
+
+    Parameters
+    ----------
+    workflow
+        The run's workflow, which the nodes are added to.
+    plans : :obj:`~fmripost.utils.planning.RunPlan`
+        The run's plans.
+    space_plan : :obj:`~fmripost.utils.planning.SpacePlan`
+        The surface or CIFTI output space.
+    sources : :obj:`dict`
+        The derivative in each volume space, as a ``(node, field)`` pair by space key.
+    run_inputs : :obj:`~fmripost.utils.collect.RunInputs`
+        The run's collected derivatives.
+    repetition_time : :obj:`float` or None
+        The repetition time of a series; None for a 3D map, which is written as shape
+        GIFTI files (``.shape.gii``) or a dense scalar file (``.dscalar.nii``).
+    sink_kwargs : :obj:`dict`
+        The entities of the outputs (``desc``, ``part``, ``suffix``...).
+    meta : :obj:`dict`
+        Sidecar metadata of a CIFTI output, which the CIFTI metadata are added to.
+    name : :obj:`str`
+        The derivative and space, to name the nodes.
+
+    Returns
+    -------
+    The datasink.
+    """
+    from fmripost.workflows.maps import _as_shape_gifti
+    from fmripost.workflows.surfaces import init_bold_cifti_wf, init_bold_surface_wf
+
+    from fmripost_phase.interfaces.bids import DerivativesDataSink
+
+    by_key = {plan.key: plan for plan in plans.spaces}
+    if space_plan.kind == 'surface':
+        [anat_key] = space_plan.depends_on
+        surface_wf = init_bold_surface_wf(
+            plan=space_plan,
+            run_inputs=run_inputs,
+            omp_nthreads=omp_nthreads,
+            mem_gb=mem_gb,
+            name=f'{name}_wf',
+        )
+        # The run's boilerplate describes the sampling once
+        surface_wf.__desc__ = ''
+        node, field = sources[anat_key]
+        workflow.connect([(node, surface_wf, [(field, 'inputnode.bold_anat')])])
+        out_node, out_field = surface_wf, 'outputnode.bold_gifti'
+        if repetition_time is None:
+            # Maps on surfaces are shape GIFTI files, as fMRIPrep names them
+            out_node = pe.Node(
+                niu.Function(function=_as_shape_gifti, output_names=['out_files']),
+                name=f'{name}_shape_gifti',
+            )
+            out_field = 'out_files'
+            workflow.connect([(surface_wf, out_node, [('outputnode.bold_gifti', 'in_files')])])
+
+        ds_surface = pe.Node(
+            DerivativesDataSink(hemi=['L', 'R'], **space_plan.entities, **sink_kwargs),
+            name=f'ds_{name}',
+            run_without_submitting=True,
+        )
+        workflow.connect([(out_node, ds_surface, [(out_field, 'in_file')])])
+        return ds_surface
+
+    surface_key, volume_key = space_plan.depends_on
+    surface_plan = by_key[surface_key]
+    [anat_key] = surface_plan.depends_on
+    cifti_wf = init_bold_cifti_wf(
+        plan=space_plan,
+        surface_plan=surface_plan,
+        run_inputs=run_inputs,
+        repetition_time=repetition_time,
+        omp_nthreads=omp_nthreads,
+        mem_gb=mem_gb,
+        name=f'{name}_wf',
+    )
+    cifti_wf.__desc__ = ''
+    cifti_meta = pe.Node(
+        niu.Function(function=_cifti_sidecar, output_names=['meta_dict']),
+        name=f'{name}_meta',
+    )
+    cifti_meta.inputs.meta = meta
+    ds_cifti = pe.Node(
+        DerivativesDataSink(**space_plan.entities, **sink_kwargs),
+        name=f'ds_{name}',
+        run_without_submitting=True,
+    )
+    anat_node, anat_field = sources[anat_key]
+    std_node, std_field = sources[volume_key]
+    workflow.connect([
+        (anat_node, cifti_wf, [(anat_field, 'inputnode.bold_anat')]),
+        (std_node, cifti_wf, [(std_field, 'inputnode.bold_std')]),
+        (cifti_wf, cifti_meta, [('outputnode.cifti_metadata', 'metadata_file')]),
+        (cifti_wf, ds_cifti, [('outputnode.bold_cifti', 'in_file')]),
+        (cifti_meta, ds_cifti, [('meta_dict', 'meta_dict')]),
+    ])  # fmt:skip
+    return ds_cifti
+
+
+def _cifti_sidecar(metadata_file, meta):
+    """Add the CIFTI metadata that fMRIPost wrote to a sidecar's metadata."""
+    from json import loads
+    from pathlib import Path
+
+    return {**loads(Path(metadata_file).read_text()), **meta}
 
 
 def _space_name(space_plan):
@@ -1576,11 +1807,12 @@ def _aseg_transforms(space_plan, run_inputs):
         chain = list(run_inputs.coreg_chain)
         return chain, [True] * len(chain)
 
+    chain, inverse = space_plan.anat_chain
+    if chain:
+        return list(chain), list(inverse)
+
     if space_plan.kind == 'anat':
         return ['identity'], [False]
-
-    if space_plan.kind == 'template' and space_plan.anat2std:
-        return [space_plan.anat2std], [False]
 
     return None
 
@@ -1754,7 +1986,7 @@ also computed, to identify the voxels near wrapping or dominated by noise.""")
     return '\n' + ''.join(sections)
 
 
-def _outputs_description(spaces, fieldmap=None, delta_phase=False):
+def _outputs_description(spaces, fieldmap=None, delta_phase=False, surfaces=False):
     """Methods boilerplate of the output spaces of one run.
 
     >>> out = _outputs_description(['the BOLD reference space'])
@@ -1763,6 +1995,8 @@ def _outputs_description(spaces, fieldmap=None, delta_phase=False):
     >>> 'head-motion,\\ncoregistration' in _outputs_description(['T1w'])
     True
     >>> 'computed in each' in _outputs_description(['T1w'], delta_phase=True)
+    True
+    >>> 'Workbench' in _outputs_description(['fsLR:den-32k'], surfaces=True)
     True
     >>> _outputs_description([])
     ''
@@ -1788,6 +2022,15 @@ space from the real and imaginary parts, resampled there in a single interpolati
             text += """
 The phase-derived maps were not modulated by the Jacobian of the distortion,
 as they do not measure signal intensity."""
+
+    if surfaces:
+        text += """
+Derivatives on surfaces and in CIFTI were sampled from the derivatives in the anatomical
+reference with *Connectome Workbench*, using *fMRIPrep*'s surfaces and registration
+spheres, as *fMRIPrep* samples its BOLD series."""
+        if delta_phase:
+            text += """
+The phase change was not sampled, as it wraps."""
 
     return '\n' + _section('Output spaces', [text])
 
