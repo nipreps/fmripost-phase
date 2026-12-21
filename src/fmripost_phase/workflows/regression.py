@@ -56,15 +56,14 @@ def init_phase_regression_wf(name_source, metadata):
     1.  Remove non-steady-state volumes from phase data (identified from magnitude processing).
     2.  Compute optimal order of Legendre polynomials.
     3.  ~~Convert phase from arbitrary units to radians.~~
-    4.  Combine magnitude and phase into complex-valued data.
-    5.  Split complex-valued data into real and imaginary components.
-    6.  Apply motion correction transform from magnitude processing to real and imaginary files.
-    7.  Combine motion-corrected real and imaginary files into complex-valued data.
-    8.  Split motion-corrected complex-valued file into magnitude and phase components.
-    9.  ~~Temporally unwrap the motion-corrected phase data.~~
-    10. Detrend the unwrapped phase data using the Legendre polynomial order determined previously.
-    11. Apply brain mask from magnitude processing to phase data.
-    12. ODR phase regression.
+    4.  ~~Resample the phase into boldref space through its real and imaginary parts.~~
+        Done before this workflow (``init_to_boldref_wf``).
+    5.  ~~Unwrap the phase in space and over time.~~
+        Done before this workflow (``init_unwrap_wf``). The phase is used as given: a
+        round trip through real and imaginary parts would wrap it again.
+    6.  Detrend the unwrapped phase data using the Legendre polynomial order determined previously.
+    7.  Apply brain mask from magnitude processing to phase data.
+    8.  ODR phase regression.
 
         1.  Compute the power spectrum map of the phase data
         2.  Find the time point index of the maximum frequency peak starting from the 93th time
@@ -75,7 +74,7 @@ def init_phase_regression_wf(name_source, metadata):
         5.  Convert it to frequencies (Hz) by multiplying it with the frequency value of the first
             time point.
         6.  Run the ODR regression.
-    13. ~~Run standard GLM on phase-regressed magnitude data.~~
+    9.  ~~Run standard GLM on phase-regressed magnitude data.~~
 
         -   I'm not sure why the GLM is done separately from the phase regression.
             Maybe because the phase regression requires ODR?
@@ -84,7 +83,6 @@ def init_phase_regression_wf(name_source, metadata):
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian
     from fmripost_phase.interfaces.regression import ODRFit
     from fmripost_phase.utils.utils import _get_wf_name
 
@@ -120,43 +118,6 @@ def init_phase_regression_wf(name_source, metadata):
     )
     workflow.connect([(inputnode, determine_leg_order, [('phase', 'phase')])])
 
-    # Convert polar data to real and imaginary data
-    convert_to_cartesian = pe.Node(
-        PolarToCartesian(),
-        name='convert_to_cartesian',
-    )
-    workflow.connect([
-        (inputnode, convert_to_cartesian, [
-            ('magnitude', 'magnitude'),
-            ('phase', 'phase'),
-        ]),
-    ])  # fmt:skip
-
-    # Apply motion correction transform from magnitude processing to real and imaginary files.
-    # XXX: Why apply motion correction to imaginary data instead of phase data?
-    apply_motion_correction = pe.Node(
-        niu.IdentityInterface(fields=['real', 'imaginary']),
-        name='apply_motion_correction',
-    )
-    workflow.connect([
-        (convert_to_cartesian, apply_motion_correction, [
-            ('real', 'real'),
-            ('imaginary', 'imaginary'),
-        ]),
-    ])  # fmt:skip
-
-    # Combine motion-corrected real and imaginary files into polar data.
-    convert_to_polar = pe.Node(
-        CartesianToPolar(),
-        name='convert_to_polar',
-    )
-    workflow.connect([
-        (apply_motion_correction, convert_to_polar, [
-            ('real', 'real'),
-            ('imaginary', 'imaginary'),
-        ]),
-    ])  # fmt:skip
-
     # Detrend the unwrapped phase data using the Legendre polynomial order determined previously.
     detrend_phase = pe.Node(
         niu.IdentityInterface(fields=['phase', 'order']),
@@ -164,7 +125,7 @@ def init_phase_regression_wf(name_source, metadata):
     )
     workflow.connect([
         (determine_leg_order, detrend_phase, [('order', 'order')]),
-        (convert_to_polar, detrend_phase, [('phase', 'phase')]),
+        (inputnode, detrend_phase, [('phase', 'phase')]),
     ])  # fmt:skip
 
     # Apply brain mask from magnitude processing to phase data.

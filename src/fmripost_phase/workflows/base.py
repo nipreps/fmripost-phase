@@ -26,7 +26,15 @@ fMRIPost phase workflows
 
 .. autofunction:: init_fmripost_phase_wf
 .. autofunction:: init_single_subject_wf
-.. autofunction:: init_single_run_wf
+.. autofunction:: init_run_wf
+.. autofunction:: collect_echo_inputs
+.. autoclass:: EchoInputs
+.. autofunction:: init_load_wf
+.. autofunction:: init_thermal_denoise_wf
+.. autofunction:: init_to_boldref_wf
+.. autofunction:: init_unwrap_wf
+.. autofunction:: init_postproc_wf
+.. autofunction:: init_echo_postproc_wf
 .. autofunction:: init_magnitude_stc_wf
 .. autofunction:: init_boldref_warp_wf
 
@@ -34,7 +42,10 @@ fMRIPost phase workflows
 
 import sys
 from copy import deepcopy
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
+from typing import Any
 
 import yaml
 from nipype.interfaces import utility as niu
@@ -46,15 +57,24 @@ from fmripost_phase.utils.utils import _get_wf_name
 from fmripost_phase.workflows.runs import bold_filters, clean_datasinks, get_nss
 
 __all__ = [
+    'POSTPROC_FIELDS',
+    'EchoInputs',
     'bold_filters',
     'clean_datasinks',
     'collect_bold_files',
+    'collect_echo_inputs',
     'get_nss',
     'init_boldref_warp_wf',
+    'init_echo_postproc_wf',
     'init_fmripost_phase_wf',
+    'init_load_wf',
     'init_magnitude_stc_wf',
-    'init_single_run_wf',
+    'init_postproc_wf',
+    'init_run_wf',
     'init_single_subject_wf',
+    'init_thermal_denoise_wf',
+    'init_to_boldref_wf',
+    'init_unwrap_wf',
 ]
 
 
@@ -132,7 +152,8 @@ def init_single_subject_wf(subject_id: str):
     2.  Collect the raw magnitude and phase BOLD data, which are required.
         ``bids_dir`` is a raw BIDS dataset and preprocessing derivatives
         are provided through ``--derivatives``.
-    3.  Loop over runs. Each echo of a multi-echo run is postprocessed separately.
+    3.  Loop over runs. The echoes of a run go through a chain of stages, each of
+        which processes every echo, on its own or together (:func:`init_run_wf`).
     4.  Collect each run's fMRIPrep derivatives.
     5.  Run phase processing steps.
     6.  Resample phase derivatives to the requested output spaces.
@@ -242,9 +263,16 @@ It is released under the
     )
     workflow.connect([(about, ds_report_about, [('out_report', 'in_file')])])
 
+    # One workflow per run, with every selected echo of it
+    runs = []
     for bold_file in bold_files:
-        single_run_wf = init_single_run_wf(bold_file, selected=bold_files)
-        workflow.add_nodes([single_run_wf])
+        echoes = _run_echoes_selected(bold_file, bold_files)
+        if echoes not in runs:
+            runs.append(echoes)
+
+    for echoes in runs:
+        run_wf = init_run_wf(echoes)
+        workflow.add_nodes([run_wf])
 
     return clean_datasinks(workflow)
 
@@ -282,88 +310,186 @@ def collect_bold_files(subject_id: str) -> list[str]:
     return sorted(bold_files)
 
 
-def init_single_run_wf(bold_file, selected=None):
-    """Set up a single-run workflow for fMRIPost-Phase.
+def init_run_wf(bold_files):
+    """Set up the workflow of one run, as a chain of stages over its echoes.
 
-    ``selected`` lists the BOLD files postprocessed for the subject (default: every echo
-    of the run): the susceptibility maps of a multi-echo run are reconstructed in the
-    workflow of its first selected echo.
+    ``bold_files`` are the raw magnitude series (``part-mag``) of the run's echoes that
+    are postprocessed, first echo first (see :func:`_run_echoes_selected`); a
+    single-echo run has one. The phase series of each echo is found in the raw dataset,
+    and the run's fMRIPrep derivatives with *nipost* (:func:`collect_echo_inputs`).
 
-    ``bold_file`` is a raw magnitude series (``part-mag``); each echo of a multi-echo run
-    is postprocessed on its own. Its phase series is found in the raw dataset, and the
-    run's fMRIPrep derivatives (head-motion and coregistration transforms, BOLD
-    references and brain mask, fieldmap, confounds, and anatomical-to-template transforms)
-    are collected with *nipost* (:func:`~fmripost.utils.collect.collect_run`).
+    The stages hand lists of files, one per echo in the order of ``bold_files``, from one
+    to the next, so whether a stage processes each echo on its own or every echo
+    together is decided inside it:
 
-    The phase is never interpolated as a wrapped angle: the magnitude and phase are
-    resampled into the run's BOLD reference space (the processing space,
-    :data:`~fmripost_phase.utils.processing.PROCESSING_SPACE`) through their real and
-    imaginary parts, in one step with *nipost* that applies fMRIPrep's head-motion
-    transforms and, when fMRIPrep corrected the run with one, its fieldmap. The
-    resampled phase is then unwrapped in space, for the confounds and phase regression.
+    1. :func:`init_load_wf`: the raw magnitude, and the phase in radians.
+    2. :func:`init_thermal_denoise_wf`: thermal noise removal.
+    3. :func:`init_to_boldref_wf`: the magnitude and phase in the BOLD reference space,
+       resampled through their real and imaginary parts.
+    4. :func:`init_unwrap_wf`: phase unwrapping, in space, across echoes and over time.
+    5. :func:`init_postproc_wf`: the confounds, phase regression, and derivatives of
+       each echo.
 
-    Phase derivatives computed in the run's native space (LayNii's jolt, jump and
-    Laplacian) are resampled from there into each output space in one step. Those
-    computed in the BOLD reference space (phase regression) are resampled from there,
-    with fMRIPrep's coregistration and normalization transforms.
-    How fMRIPrep slice-timing corrected the run, and whether it modulated its fieldmap
-    correction by the Jacobian, are resolved from fMRIPrep's records
-    (:func:`~fmripost_phase.workflows.runs.resolve_generation`).
+    Nipype does not let workflows exchange data both ways, so a step that needs every
+    echo cannot sit inside a workflow of one echo: the stages run one after the other
+    instead, and each one sees every echo.
     """
-    import nibabel as nb
-    from bids.utils import listify
-    from fmripost.interfaces.nipost import estimate_resample_mem_gb
-    from fmripost.utils.collect import collect_run
-    from fmripost.utils.misc import estimate_bold_mem_usage
-    from fmripost.utils.planning import get_output_spaces, plan_run
-    from fmripost.workflows.resampling import get_target_grid, init_bold_resample_wf
+    from fmripost.utils.collect import drop_echo
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
-    from niworkflows.interfaces.header import ValidateImage
-
-    from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.complex import (
-        CartesianToPolar,
-        DeltaPhase,
-        PolarToCartesian,
-        Scale2Radians,
-    )
-    from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
-    from fmripost_phase.interfaces.misc import DictToJSON
-    from fmripost_phase.interfaces.plotting import EPIQSMPlot
-    from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
-    from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
-    from fmripost_phase.utils.bids import (
-        CARPET_TEMPLATE,
-        bids_uri,
-        collect_raw_phase,
-        collect_std2anat,
-    )
-    from fmripost_phase.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
-    from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
-    from fmripost_phase.workflows.denoising import init_svht_wf
-    from fmripost_phase.workflows.regression import init_phase_regression_wf
-    from fmripost_phase.workflows.runs import (
-        fmriprep_dirs,
-        log_run_inputs,
-        resolve_generation,
-        space_slug,
-        target_shape,
-        warn_or_raise,
-    )
 
     _check_unsupported_options()
 
-    output_spaces = get_output_spaces(config.workflow.spaces, allow_surfaces=True)
-    cifti_density = config.workflow.cifti_output or None
-    omp_nthreads = config.nipype.omp_nthreads
+    echoes = [collect_echo_inputs(path) for path in bold_files]
 
-    workflow = Workflow(name=_get_wf_name(bold_file, 'single_run'))
+    workflow = Workflow(name=_get_wf_name(drop_echo(echoes[0].bold_file), 'run'))
     workflow.__desc__ = ''
 
-    bold_metadata = config.execution.layout.get_metadata(bold_file)
+    load_wf = init_load_wf(echoes)
+    denoise_wf = init_thermal_denoise_wf(
+        echoes,
+        method=config.workflow.thermal_denoise_method,
+    )
+    to_boldref_wf = init_to_boldref_wf(echoes)
+    unwrap_wf = init_unwrap_wf(echoes)
+    postproc_wf = init_postproc_wf(echoes)
+    # The run is described by the postprocessing workflow of its first echo
+    for stage_wf in (load_wf, denoise_wf, to_boldref_wf, unwrap_wf):
+        _clear_descriptions(stage_wf)
+
+    workflow.connect([
+        (load_wf, denoise_wf, [
+            ('outputnode.magnitude', 'inputnode.magnitude'),
+            ('outputnode.phase', 'inputnode.phase'),
+        ]),
+        (denoise_wf, to_boldref_wf, [
+            ('outputnode.magnitude', 'inputnode.magnitude'),
+            ('outputnode.phase', 'inputnode.phase'),
+        ]),
+        (to_boldref_wf, unwrap_wf, [
+            ('outputnode.magnitude_boldref', 'inputnode.magnitude_boldref'),
+            ('outputnode.phase_boldref', 'inputnode.phase_boldref'),
+        ]),
+        (denoise_wf, postproc_wf, [
+            ('outputnode.magnitude', 'inputnode.magnitude'),
+            ('outputnode.phase', 'inputnode.phase'),
+        ]),
+        (to_boldref_wf, postproc_wf, [
+            ('outputnode.real', 'inputnode.real'),
+            ('outputnode.imaginary', 'inputnode.imaginary'),
+            ('outputnode.magnitude_boldref', 'inputnode.magnitude_boldref'),
+            ('outputnode.phase_boldref', 'inputnode.phase_boldref'),
+        ]),
+        (unwrap_wf, postproc_wf, [('outputnode.phase_unwrapped', 'inputnode.phase_unwrapped')]),
+    ])  # fmt:skip
+
+    return workflow
+
+
+@dataclass
+class EchoInputs:
+    """The inputs of one echo of a run, and how it is processed.
+
+    Built by :func:`collect_echo_inputs`, and shared by the stages of
+    :func:`init_run_wf`.
+    """
+
+    #: The raw magnitude series (``part-mag``)
+    bold_file: str
+    #: Its metadata
+    metadata: dict
+    #: The raw phase series of the same echo
+    phase_file: str
+    #: fMRIPrep's derivatives datasets
+    datasets: list
+    #: The run's fMRIPrep derivatives, from *nipost*
+    run_inputs: Any
+    #: How the run is resampled to the processing and output spaces
+    plan: Any
+    #: How fMRIPrep slice-timing corrected the run, and modulated its fieldmap correction
+    generation: Any
+    #: The number of non-steady-state volumes
+    skip_vols: int
+    #: Memory estimates, from *fMRIPost*'s ``estimate_bold_mem_usage``
+    mem_gb: dict
+    #: The shape of the raw series
+    bold_shape: tuple
+    _target_grids: dict = dataclass_field(default_factory=dict, repr=False)
+
+    def target_grid(self, space_plan):
+        """The grid of one space, computed once."""
+        from fmripost.workflows.resampling import get_target_grid
+
+        if space_plan.key not in self._target_grids:
+            self._target_grids[space_plan.key] = get_target_grid(space_plan, self.run_inputs)
+
+        return self._target_grids[space_plan.key]
+
+    def resample_wf(self, name, space_plan, *, jacobian):
+        """Resample a series of the echo's native space into one space, in one step.
+
+        The series goes through fMRIPrep's head-motion transforms, its fieldmap (if it
+        applied one to the run), and the transforms to ``space_plan``.
+        ``jacobian`` modulates the fieldmap correction by the Jacobian of the distortion,
+        which only intensities (or real and imaginary parts) may be.
+        Inputs ``inputnode.bold_minimal``, outputs ``outputnode.bold``.
+        """
+        from fmripost.interfaces.nipost import estimate_resample_mem_gb
+        from fmripost.workflows.resampling import init_bold_resample_wf
+
+        from fmripost_phase.workflows.runs import target_shape
+
+        target = self.target_grid(space_plan)
+        resample_wf = init_bold_resample_wf(
+            metadata=self.metadata,
+            run_inputs=self.run_inputs,
+            plan=space_plan,
+            target=target,
+            jacobian=jacobian,
+            fallback_trt=self.generation.fallback_trt,
+            omp_nthreads=config.nipype.omp_nthreads,
+            mem_gb=estimate_resample_mem_gb(
+                self.bold_shape,
+                target_shape(target, self.run_inputs.boldrefs['run']),
+                fieldmap=bool(self.run_inputs.fmap_id),
+                jacobian=jacobian,
+            ),
+            name=name,
+        )
+        # The run's boilerplate describes the resampling once
+        resample_wf.__desc__ = ''
+        return resample_wf
+
+
+def collect_echo_inputs(bold_file):
+    """Collect the inputs of one echo of a run, and plan its processing.
+
+    ``bold_file`` is a raw magnitude series (``part-mag``). Its phase series is found in
+    the raw dataset, and the run's fMRIPrep derivatives (head-motion and coregistration
+    transforms, BOLD references and brain mask, fieldmap, confounds, and
+    anatomical-to-template transforms) are collected with *nipost*
+    (:func:`~fmripost.utils.collect.collect_run`). How fMRIPrep slice-timing
+    corrected the run, and whether it modulated its fieldmap correction by the Jacobian,
+    are resolved from fMRIPrep's records
+    (:func:`~fmripost_phase.workflows.runs.resolve_generation`).
+
+    Returns
+    -------
+    :class:`EchoInputs`
+    """
+    import nibabel as nb
+    from fmripost.utils.collect import collect_run
+    from fmripost.utils.misc import estimate_bold_mem_usage
+    from fmripost.utils.planning import get_output_spaces, plan_run
+
+    from fmripost_phase.utils.bids import collect_raw_phase
+    from fmripost_phase.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
+    from fmripost_phase.workflows.runs import fmriprep_dirs, log_run_inputs, resolve_generation
+
+    bold_file = str(bold_file)
+    output_spaces = get_output_spaces(config.workflow.spaces, allow_surfaces=True)
+    cifti_density = config.workflow.cifti_output or None
+    metadata = config.execution.layout.get_metadata(bold_file)
     mem_gb = estimate_bold_mem_usage(bold_file)[1]
-    multiecho = isinstance(bold_file, list)  # XXX: This won't work
 
     # The raw phase of the same echo, and the run's fMRIPrep derivatives
     phase_file = collect_raw_phase(config.execution.layout, bold_file)
@@ -397,7 +523,6 @@ def init_single_run_wf(bold_file, selected=None):
         ignore_goodvoxels='goodvoxels' in (config.workflow.ignore or ()),
         cifti_density=cifti_density,
     )
-    processing = plan.processing
 
     if config.workflow.dummy_scans is not None:
         skip_vols = config.workflow.dummy_scans
@@ -409,114 +534,433 @@ def init_single_run_wf(bold_file, selected=None):
             'non-steady-state volumes cannot be detected. Set --dummy-scans.'
         )
 
-    # How fMRIPrep slice-timing corrected the run, and modulated its fieldmap correction
     generation = resolve_generation(
         bold_file=bold_file,
-        metadata=bold_metadata,
+        metadata=metadata,
         run_inputs=run_inputs,
         fmriprep_dirs=datasets,
     )
+
+    return EchoInputs(
+        bold_file=bold_file,
+        metadata=metadata,
+        phase_file=str(phase_file),
+        datasets=datasets,
+        run_inputs=run_inputs,
+        plan=plan,
+        generation=generation,
+        skip_vols=skip_vols,
+        mem_gb=mem_gb,
+        bold_shape=nb.load(bold_file).shape,
+    )
+
+
+def _split_echoes(workflow, inputnode, fields, n_echoes):
+    """Split each list field of ``inputnode`` into one output per echo (``out1``...)."""
+    splits = {}
+    for fname in fields:
+        split = pe.Node(
+            niu.Split(splits=[1] * n_echoes, squeeze=True),
+            name=f'split_{fname}',
+            run_without_submitting=True,
+        )
+        workflow.connect([(inputnode, split, [(fname, 'inlist')])])
+        splits[fname] = split
+
+    return splits
+
+
+def _merge_echoes(workflow, outputnode, fields, n_echoes):
+    """Gather one input per echo (``in1``...) into each list field of ``outputnode``."""
+    merges = {}
+    for fname in fields:
+        merge = pe.Node(
+            niu.Merge(n_echoes),
+            name=f'merge_{fname}',
+            run_without_submitting=True,
+        )
+        workflow.connect([(merge, outputnode, [('out', fname)])])
+        merges[fname] = merge
+
+    return merges
+
+
+def init_load_wf(echoes, name='load_wf'):
+    """Load the raw magnitude and phase of each echo of a run.
+
+    ``echoes`` are the run's :class:`EchoInputs`.
+
+    Outputs (``outputnode``, one file per echo): ``magnitude``, validated, and ``phase``,
+    in radians (-pi to pi). The phase of every echo is converted with one scale, decided
+    from the units of all the echoes (:class:`~fmripost_phase.interfaces.complex.PhaseToRadians`),
+    so the phase differences between echoes hold for the joint unwrapping.
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+    from niworkflows.interfaces.header import ValidateImage
+
+    from fmripost_phase.interfaces.complex import PhaseToRadians
+
+    fields = ['magnitude', 'phase']
+    workflow = Workflow(name=name)
+    outputnode = pe.Node(niu.IdentityInterface(fields=fields), name='outputnode')
+    merges = _merge_echoes(workflow, outputnode, ['magnitude'], len(echoes))
+    for i_echo, echo in enumerate(echoes, start=1):
+        validate_bold = pe.Node(
+            ValidateImage(in_file=echo.bold_file),
+            name=f'validate_bold_echo{i_echo}',
+        )
+        workflow.connect([
+            (validate_bold, merges['magnitude'], [('out_file', f'in{i_echo}')]),
+        ])  # fmt:skip
+
+    phase_to_radians = pe.Node(
+        PhaseToRadians(in_files=[echo.phase_file for echo in echoes]),
+        name='phase_to_radians',
+        mem_gb=max(echo.mem_gb['filesize'] for echo in echoes) * 3,
+    )
+    workflow.connect([(phase_to_radians, outputnode, [('out_files', 'phase')])])
+
+    return workflow
+
+
+def init_thermal_denoise_wf(echoes, method=None, name='thermal_denoise_wf'):
+    """Remove thermal noise from the magnitude and phase of the echoes of a run.
+
+    ``echoes`` are the run's :class:`EchoInputs`. With ``method`` ``'svht'``, the real and
+    imaginary parts of each echo are denoised on their own
+    (:func:`~fmripost_phase.workflows.denoising.init_svht_wf`); without a method, the
+    data pass through. A method that denoises the echoes together would take them all
+    here.
+
+    Inputs (``inputnode``) and outputs (``outputnode``), one file per echo:
+    ``magnitude`` and ``phase`` (in radians).
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    from fmripost_phase.workflows.denoising import init_svht_wf
+
+    fields = ['magnitude', 'phase']
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(niu.IdentityInterface(fields=fields), name='inputnode')
+    outputnode = pe.Node(niu.IdentityInterface(fields=fields), name='outputnode')
+    if method != 'svht':
+        workflow.connect([(inputnode, outputnode, [(fname, fname) for fname in fields])])
+        return workflow
+
+    splits = _split_echoes(workflow, inputnode, fields, len(echoes))
+    merges = _merge_echoes(workflow, outputnode, fields, len(echoes))
+    for i_echo, echo in enumerate(echoes, start=1):
+        # Remove thermal noise from the real and imaginary parts with svht_denoise
+        svht_wf = init_svht_wf(
+            mem_gb=echo.mem_gb['largemem'],
+            name=f'svht_echo{i_echo}_wf',
+        )
+        # Name the echo's noise report after its own BOLD file
+        clean_datasinks(svht_wf, source_file=echo.bold_file)
+        for fname in fields:
+            workflow.connect([
+                (splits[fname], svht_wf, [(f'out{i_echo}', f'inputnode.{fname}')]),
+                (svht_wf, merges[fname], [(f'outputnode.{fname}', f'in{i_echo}')]),
+            ])  # fmt:skip
+
+    return workflow
+
+
+def init_to_boldref_wf(echoes, name='to_boldref_wf'):
+    """Resample the magnitude and phase of each echo to the BOLD reference space.
+
+    ``echoes`` are the run's :class:`EchoInputs`. The phase wraps, so interpolating it
+    directly would blend values across 2*pi jumps. Instead, the magnitude and the
+    wrapped phase are converted to real and imaginary parts, which vary smoothly in
+    space, these are resampled into the run's BOLD reference space (the processing
+    space, :data:`~fmripost_phase.utils.processing.PROCESSING_SPACE`) in one step with
+    *nipost*, and the result is converted back to magnitude and phase.
+    Both parts go through the same transforms (head motion and fMRIPrep's fieldmap,
+    without slice-timing correction), so the magnitude and phase stay aligned with each
+    other, and HighCor can correlate them voxel by voxel. Jacobian modulation scales
+    both parts alike, so it modulates the magnitude and leaves the phase unchanged.
+
+    Inputs (``inputnode``), one file per echo: ``magnitude`` and ``phase`` (in radians).
+
+    Outputs (``outputnode``), one file per echo: ``real`` and ``imaginary``, in the native
+    space, and ``magnitude_boldref`` and ``phase_boldref``.
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    from fmripost_phase.interfaces.complex import CartesianToPolar, PolarToCartesian
+
+    in_fields = ['magnitude', 'phase']
+    out_fields = ['real', 'imaginary', 'magnitude_boldref', 'phase_boldref']
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(niu.IdentityInterface(fields=in_fields), name='inputnode')
+    outputnode = pe.Node(niu.IdentityInterface(fields=out_fields), name='outputnode')
+    splits = _split_echoes(workflow, inputnode, in_fields, len(echoes))
+    merges = _merge_echoes(workflow, outputnode, out_fields, len(echoes))
+    for i_echo, echo in enumerate(echoes, start=1):
+        processing = echo.plan.processing
+        jacobian = echo.generation.jacobian
+        to_cartesian = pe.Node(
+            PolarToCartesian(),
+            name=f'to_cartesian_echo{i_echo}',
+            mem_gb=echo.mem_gb['filesize'] * 4,
+        )
+        real_boldref_wf = echo.resample_wf(
+            f'real_boldref_echo{i_echo}_wf',
+            processing,
+            jacobian=jacobian,
+        )
+        imaginary_boldref_wf = echo.resample_wf(
+            f'imaginary_boldref_echo{i_echo}_wf',
+            processing,
+            jacobian=jacobian,
+        )
+        to_polar = pe.Node(
+            CartesianToPolar(),
+            name=f'to_polar_echo{i_echo}',
+            mem_gb=echo.mem_gb['filesize'] * 4,
+        )
+        workflow.connect([
+            (splits['magnitude'], to_cartesian, [(f'out{i_echo}', 'magnitude')]),
+            (splits['phase'], to_cartesian, [(f'out{i_echo}', 'phase')]),
+            (to_cartesian, real_boldref_wf, [('real', 'inputnode.bold_minimal')]),
+            (to_cartesian, imaginary_boldref_wf, [('imaginary', 'inputnode.bold_minimal')]),
+            (real_boldref_wf, to_polar, [('outputnode.bold', 'real')]),
+            (imaginary_boldref_wf, to_polar, [('outputnode.bold', 'imaginary')]),
+            (to_cartesian, merges['real'], [('real', f'in{i_echo}')]),
+            (to_cartesian, merges['imaginary'], [('imaginary', f'in{i_echo}')]),
+            (to_polar, merges['magnitude_boldref'], [('magnitude', f'in{i_echo}')]),
+            (to_polar, merges['phase_boldref'], [('phase', f'in{i_echo}')]),
+        ])  # fmt:skip
+
+    return workflow
+
+
+def init_unwrap_wf(echoes, name='unwrap_wf'):
+    """Unwrap the phase of a run in the BOLD reference space, in space and over time.
+
+    ``echoes`` are the run's :class:`EchoInputs`. In the BOLD reference space, head
+    motion is corrected, so each voxel is the same tissue over time. Following
+    *warpkit*:
+
+    * With several echoes, the echoes are unwrapped jointly with *warpkit*
+      (``wk-unwrap-phase``), volume by volume: the phase offset of each voxel is
+      removed (MCPC-3D-S), the echoes are unwrapped together with ROMEO, and the 2*pi
+      offset of each later echo is corrected against a magnitude-weighted linear fit of
+      the phase over echo time. Each volume is then made consistent with the volumes
+      it correlates with, voxel by voxel.
+    * With one echo, each volume is unwrapped in space with ROMEO, and the series is
+      made consistent over time in the same way
+      (:class:`~fmripost_phase.interfaces.unwrap.TemporalUnwrap`).
+
+    Inputs (``inputnode``), one file per echo: ``magnitude_boldref`` and
+    ``phase_boldref`` (in radians).
+
+    Outputs (``outputnode``), one file per echo: ``phase_unwrapped``.
+
+    Raises
+    ------
+    ValueError
+        With several echoes, if the metadata of one lack its EchoTime.
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    from fmripost_phase.interfaces.misc import DictToJSON
+    from fmripost_phase.interfaces.unwrap import TemporalUnwrap
+    from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
+
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(
+        niu.IdentityInterface(fields=['magnitude_boldref', 'phase_boldref']),
+        name='inputnode',
+    )
+    outputnode = pe.Node(
+        niu.IdentityInterface(fields=['phase_unwrapped']),
+        name='outputnode',
+    )
+
+    filesize = echoes[0].mem_gb['filesize']
+    n_echoes = len(echoes)
+    if n_echoes > 1:
+        missing = [echo.bold_file for echo in echoes if not echo.metadata.get('EchoTime')]
+        if missing:
+            raise ValueError(
+                'Unwrapping the phase of several echoes jointly needs the EchoTime of every '
+                f'echo, which the metadata of {", ".join(missing)} lack.'
+            )
+
+        omp_nthreads = config.nipype.omp_nthreads
+        metadata_to_jsons = pe.Node(
+            DictToJSON(in_dicts=[echo.metadata for echo in echoes]),
+            name='metadata_to_jsons',
+            run_without_submitting=True,
+        )
+        # Volume by volume: MCPC-3D-S, then ROMEO jointly over the echoes, then the
+        # temporal consistency of each volume with the volumes it correlates with.
+        # warpkit holds every echo's phase and magnitude, and the unwrapped phase.
+        unwrap = pe.Node(
+            WarpkitUnwrap(noise_frames=0, debug=False, n_cpus=omp_nthreads),
+            name='unwrap_phase_boldref',
+            n_procs=omp_nthreads,
+            mem_gb=filesize * n_echoes * 4,
+        )
+        workflow.connect([
+            (inputnode, unwrap, [
+                ('phase_boldref', 'phase'),
+                ('magnitude_boldref', 'magnitude'),
+            ]),
+            (metadata_to_jsons, unwrap, [('json_files', 'metadata')]),
+            (unwrap, outputnode, [('unwrapped', 'phase_unwrapped')]),
+        ])  # fmt:skip
+        return workflow
+
+    select_phase = pe.Node(
+        niu.Select(index=0),
+        name='select_phase',
+        run_without_submitting=True,
+    )
+    select_magnitude = pe.Node(
+        niu.Select(index=0),
+        name='select_magnitude',
+        run_without_submitting=True,
+    )
+    # ROMEO uses data in radians (-pi to pi), and unwraps each volume in space
+    unwrap = pe.Node(
+        ROMEOUnwrap(
+            no_scale=True,
+            echo_times=echoes[0].metadata['EchoTime'] * 1000,
+            mask='nomask',
+        ),
+        name='unwrap_phase_boldref',
+    )
+    # Then over time, voxel by voxel, against the volumes each volume correlates with
+    temporal_unwrap = pe.Node(
+        TemporalUnwrap(mask_file=echoes[0].run_inputs.bold_mask),
+        name='temporal_unwrap_boldref',
+        mem_gb=filesize * 4,
+    )
+    listify_unwrapped = pe.Node(
+        niu.Merge(1),
+        name='listify_unwrapped',
+        run_without_submitting=True,
+    )
+    workflow.connect([
+        (inputnode, select_phase, [('phase_boldref', 'inlist')]),
+        (inputnode, select_magnitude, [('magnitude_boldref', 'inlist')]),
+        (select_phase, unwrap, [('out', 'phase')]),
+        (select_magnitude, unwrap, [('out', 'magnitude')]),
+        (unwrap, temporal_unwrap, [('unwrapped', 'in_file')]),
+        (temporal_unwrap, listify_unwrapped, [('out_file', 'in1')]),
+        (listify_unwrapped, outputnode, [('out', 'phase_unwrapped')]),
+    ])  # fmt:skip
+    return workflow
+
+
+#: The inputs of the postprocessing of each echo, from the earlier stages
+POSTPROC_FIELDS = [
+    # native space, denoised
+    'magnitude',
+    'phase',
+    'real',
+    'imaginary',
+    # BOLD reference space
+    'magnitude_boldref',
+    'phase_boldref',
+    'phase_unwrapped',
+]
+
+
+def init_postproc_wf(echoes, name='postproc_wf'):
+    """Postprocess each echo of a run, from its prepared and unwrapped data.
+
+    ``echoes`` are the run's :class:`EchoInputs`. Each echo is postprocessed on its own
+    (:func:`init_echo_postproc_wf`); the first one describes the run, and reconstructs
+    its susceptibility maps, which combine every echo of the run.
+
+    Inputs (``inputnode``), one file per echo: ``magnitude``, ``phase``, ``real`` and
+    ``imaginary``, denoised, in the native space; ``magnitude_boldref`` and
+    ``phase_boldref``; and ``phase_unwrapped``, in the BOLD reference space.
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    workflow = Workflow(name=name)
+    workflow.__desc__ = ''
+    inputnode = pe.Node(niu.IdentityInterface(fields=POSTPROC_FIELDS), name='inputnode')
+    splits = _split_echoes(workflow, inputnode, POSTPROC_FIELDS, len(echoes))
+    for i_echo, echo in enumerate(echoes):
+        echo_wf = init_echo_postproc_wf(echo, n_echoes=len(echoes), first=i_echo == 0)
+        workflow.connect([
+            (splits[fname], echo_wf, [(f'out{i_echo + 1}', f'inputnode.{fname}')])
+            for fname in POSTPROC_FIELDS
+        ])  # fmt:skip
+
+    return workflow
+
+
+def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
+    """Postprocess one echo of a run: confounds, phase regression, and derivatives.
+
+    ``echo`` is the echo's :class:`EchoInputs`, and ``n_echoes`` the number of echoes
+    of the run that are postprocessed. The ``first`` echo of the run describes it, and
+    reconstructs the susceptibility maps (``--fqsm``, ``--epi-qsm``), which combine every
+    echo of the run, from their raw data.
+
+    The inputs (``inputnode``, see :data:`POSTPROC_FIELDS`) come from the earlier stages
+    of :func:`init_run_wf`: the denoised magnitude and phase and their real and
+    imaginary parts in the native space, and the magnitude, the phase and the unwrapped
+    phase in the BOLD reference space.
+
+    Phase derivatives computed in the run's native space (LayNii's jolt, jump and
+    Laplacian) are resampled from there into each output space in one step. Those
+    computed in the BOLD reference space (phase regression) are resampled from there,
+    with fMRIPrep's coregistration and normalization transforms.
+    """
+    from bids.utils import listify
+    from fmripost.interfaces.nipost import estimate_resample_mem_gb
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
+
+    from fmripost_phase.interfaces.bids import DerivativesDataSink
+    from fmripost_phase.interfaces.complex import CartesianToPolar, DeltaPhase
+    from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
+    from fmripost_phase.interfaces.plotting import EPIQSMPlot
+    from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
+    from fmripost_phase.utils.bids import CARPET_TEMPLATE, bids_uri, collect_std2anat
+    from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
+    from fmripost_phase.workflows.regression import init_phase_regression_wf
+    from fmripost_phase.workflows.runs import space_slug, target_shape, warn_or_raise
+
+    omp_nthreads = config.nipype.omp_nthreads
+    bold_file = echo.bold_file
+    bold_metadata = echo.metadata
+    phase_file = echo.phase_file
+    datasets = echo.datasets
+    run_inputs = echo.run_inputs
+    plan = echo.plan
+    processing = plan.processing
+    generation = echo.generation
     stc = generation.stc
+    skip_vols = echo.skip_vols
+    mem_gb = echo.mem_gb
+    bold_shape = echo.bold_shape
+    _target_grid = echo.target_grid
+    _init_resample_wf = echo.resample_wf
+
+    workflow = Workflow(name=_get_wf_name(bold_file, 'postproc'))
+    workflow.__desc__ = ''
 
     # Susceptibility maps combine the echoes of a run, so they are reconstructed once,
     # in the workflow of the run's first echo, from every echo's raw data
-    qsm = _qsm_inputs(bold_file, bold_metadata) if _builds_qsm(bold_file, selected) else None
+    builds_qsm = first and (config.workflow.fqsm or config.workflow.epi_qsm)
+    qsm = _qsm_inputs(bold_file, bold_metadata) if builds_qsm else None
 
+    # fMRIPrep's derivatives, and the outputs of the earlier stages of the run
     inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                # raw data
-                'magnitude_raw',
-                'phase_raw',
-                # fMRIPrep's derivatives
-                'confounds',
-                'bold_mask',
-                'boldref',
-            ],
-        ),
+        niu.IdentityInterface(fields=['confounds', 'bold_mask', 'boldref', *POSTPROC_FIELDS]),
         name='inputnode',
     )
-    inputnode.inputs.magnitude_raw = bold_file
-    inputnode.inputs.phase_raw = phase_file
     inputnode.inputs.confounds = run_inputs.confounds
     inputnode.inputs.bold_mask = run_inputs.bold_mask
     inputnode.inputs.boldref = run_inputs.boldrefs['run']
-
-    bold_shape = nb.load(bold_file).shape
-    target_grids = {}
-
-    def _target_grid(space_plan):
-        if space_plan.key not in target_grids:
-            target_grids[space_plan.key] = get_target_grid(space_plan, run_inputs)
-
-        return target_grids[space_plan.key]
-
-    def _init_resample_wf(name, space_plan, *, jacobian):
-        """Resample a series of the run's native space into one space, in one step.
-
-        The series goes through fMRIPrep's head-motion transforms, its fieldmap (if it
-        applied one to the run), and the transforms to ``space_plan``.
-        ``jacobian`` modulates the fieldmap correction by the Jacobian of the distortion,
-        which only intensities (or real and imaginary parts) may be.
-        Inputs ``inputnode.bold_minimal``, outputs ``outputnode.bold``.
-        """
-        target = _target_grid(space_plan)
-        resample_wf = init_bold_resample_wf(
-            metadata=bold_metadata,
-            run_inputs=run_inputs,
-            plan=space_plan,
-            target=target,
-            jacobian=jacobian,
-            fallback_trt=generation.fallback_trt,
-            omp_nthreads=omp_nthreads,
-            mem_gb=estimate_resample_mem_gb(
-                bold_shape,
-                target_shape(target, run_inputs.boldrefs['run']),
-                fieldmap=bool(run_inputs.fmap_id),
-                jacobian=jacobian,
-            ),
-            name=name,
-        )
-        # The run's boilerplate describes the resampling once
-        resample_wf.__desc__ = ''
-        return resample_wf
-
-    validate_bold = pe.Node(
-        ValidateImage(),
-        name='validate_bold',
-    )
-    workflow.connect([(inputnode, validate_bold, [('magnitude_raw', 'in_file')])])
-
-    # Rescale phase data to radians (-pi to pi)
-    phase_to_radians = pe.Node(
-        Scale2Radians(scale='pi'),
-        name='phase_to_radians',
-    )
-    workflow.connect([(inputnode, phase_to_radians, [('phase_raw', 'in_file')])])
-
-    denoise_buffer = pe.Node(
-        niu.IdentityInterface(fields=['magnitude', 'phase']),
-        name='denoise_buffer',
-    )
-    if config.workflow.thermal_denoise_method == 'svht':
-        # Remove thermal noise from the real and imaginary parts with svht_denoise
-        denoise_wf = init_svht_wf(
-            mem_gb=mem_gb['largemem'],
-            name='denoise_wf',
-        )
-        workflow.connect([
-            (validate_bold, denoise_wf, [('out_file', 'inputnode.magnitude')]),
-            (phase_to_radians, denoise_wf, [('out_file', 'inputnode.phase')]),
-            (denoise_wf, denoise_buffer, [
-                ('outputnode.magnitude', 'magnitude'),
-                ('outputnode.phase', 'phase'),
-            ]),
-        ])  # fmt:skip
-    else:
-        workflow.connect([
-            (validate_bold, denoise_buffer, [('out_file', 'magnitude')]),
-            (phase_to_radians, denoise_buffer, [('out_file', 'phase')]),
-        ])  # fmt:skip
 
     # Slice-timing correct the magnitude (after thermal denoising) as fMRIPrep corrected
     # the run, or as --force/--ignore slicetiming set
@@ -532,122 +976,35 @@ def init_single_run_wf(bold_file, selected=None):
             name='mag_stc_wf',
         )
         workflow.connect([
-            (denoise_buffer, mag_stc_wf, [('magnitude', 'inputnode.bold_file')]),
+            (inputnode, mag_stc_wf, [('magnitude', 'inputnode.bold_file')]),
             (mag_stc_wf, stc_buffer, [('outputnode.stc_file', 'bold_file')]),
         ])  # fmt:skip
     else:
-        workflow.connect([(denoise_buffer, stc_buffer, [('magnitude', 'bold_file')])])
+        workflow.connect([(inputnode, stc_buffer, [('magnitude', 'bold_file')])])
 
     # The non-steady-state volumes are kept, as in fMRIPrep's outputs,
     # so the series match the head-motion transforms and the confounds,
     # and the number of non-steady-state volumes is passed to the steps that skip them.
 
-    def _init_unwrap(suffix, phase_from, magnitude_from):
-        """Unwrap the phase in space with warpkit (multi-echo) or ROMEO (single-echo).
-
-        ``phase_from`` and ``magnitude_from`` are (node, field) pairs of the wrapped phase
-        (in radians, -pi to pi) and the magnitude to guide the unwrapping.
-        """
-        if multiecho:
-            # Rescale phase to 0 to 2*pi before unwrapping
-            phase_to_radians2 = pe.Node(
-                Scale2Radians(scale='2pi'),
-                name=f'phase_to_radians2{suffix}',
-            )
-            workflow.connect([(phase_from[0], phase_to_radians2, [(phase_from[1], 'in_file')])])
-
-            # Convert metadata dictionaries to JSON files
-            metadata_to_jsons = pe.Node(
-                DictToJSON(),
-                name=f'metadata_to_jsons{suffix}',
-            )
-            metadata_to_jsons.inputs.in_dicts = bold_metadata
-
-            unwrap = pe.Node(
-                WarpkitUnwrap(
-                    noise_frames=0,
-                    debug=False,
-                    n_cpus=config.nipype.omp_nthreads,
-                ),
-                name=f'unwrap_phase{suffix}',
-                n_procs=config.nipype.omp_nthreads,
-            )
-            workflow.connect([
-                (phase_to_radians2, unwrap, [('out_file', 'phase')]),
-                (metadata_to_jsons, unwrap, [('json_files', 'metadata')]),
-            ])  # fmt:skip
-        else:
-            # ROMEO uses data in radians (-pi to pi)
-            unwrap = pe.Node(
-                ROMEOUnwrap(
-                    no_scale=True,
-                    echo_times=bold_metadata['EchoTime'] * 1000,
-                    mask='nomask',
-                ),
-                name=f'unwrap_phase{suffix}',
-            )
-            workflow.connect([(phase_from[0], unwrap, [(phase_from[1], 'phase')])])
-
-        workflow.connect([(magnitude_from[0], unwrap, [(magnitude_from[1], 'magnitude')])])
-        return unwrap
-
-    # Resample to the BOLD reference space. The phase wraps, so interpolating it directly
-    # would blend values across 2*pi jumps. Instead, the magnitude and the wrapped phase
-    # are converted to real and imaginary parts, which vary smoothly in space, these are
-    # resampled, and the result is converted back to magnitude and phase.
-    # Both parts go through the same transforms (head motion and fMRIPrep's fieldmap,
-    # without slice-timing correction), so the magnitude and phase stay aligned with each
-    # other, and HighCor can correlate them voxel by voxel. Jacobian modulation scales
-    # both parts alike, so it modulates the magnitude and leaves the phase unchanged.
-    to_cartesian = pe.Node(
-        PolarToCartesian(),
-        name='to_cartesian',
-        mem_gb=mem_gb['filesize'] * 4,
-    )
-    workflow.connect([
-        (denoise_buffer, to_cartesian, [
-            ('magnitude', 'magnitude'),
-            ('phase', 'phase'),
-        ]),
-    ])  # fmt:skip
-
-    real_boldref_wf = _init_resample_wf(
-        'real_boldref_wf',
-        processing,
-        jacobian=generation.jacobian,
-    )
-    imaginary_boldref_wf = _init_resample_wf(
-        'imaginary_boldref_wf',
-        processing,
-        jacobian=generation.jacobian,
-    )
-    to_polar = pe.Node(
-        CartesianToPolar(),
-        name='to_polar',
-        mem_gb=mem_gb['filesize'] * 4,
-    )
-    workflow.connect([
-        (to_cartesian, real_boldref_wf, [('real', 'inputnode.bold_minimal')]),
-        (to_cartesian, imaginary_boldref_wf, [('imaginary', 'inputnode.bold_minimal')]),
-        (real_boldref_wf, to_polar, [('outputnode.bold', 'real')]),
-        (imaginary_boldref_wf, to_polar, [('outputnode.bold', 'imaginary')]),
-    ])  # fmt:skip
-
-    def _init_delta_phase(suffix, polar, node_mem_gb):
+    def _init_delta_phase(suffix, phase_from, node_mem_gb):
         """Compute the phase change relative to the middle volume, by complex division.
 
-        ``polar`` is a node with the wrapped ``phase`` of the series.
+        ``phase_from`` is the (node, field) pair of the wrapped phase of the series.
         """
         delta_phase = pe.Node(
             DeltaPhase(skip_vols=skip_vols),
             name=f'delta_phase_{suffix}',
             mem_gb=node_mem_gb,
         )
-        workflow.connect([(polar, delta_phase, [('phase', 'phase')])])
+        workflow.connect([(phase_from[0], delta_phase, [(phase_from[1], 'phase')])])
         return delta_phase
 
     if config.workflow.delta_phase:
-        delta_phase_boldref = _init_delta_phase('boldref', to_polar, mem_gb['filesize'] * 4)
+        delta_phase_boldref = _init_delta_phase(
+            'boldref',
+            (inputnode, 'phase_boldref'),
+            mem_gb['filesize'] * 4,
+        )
 
     def _init_delta_phase_space(space_plan):
         """Compute the phase change in one output space.
@@ -674,19 +1031,12 @@ def init_single_run_wf(bold_file, selected=None):
             mem_gb=polar_mem_gb,
         )
         workflow.connect([
-            (to_cartesian, real_space_wf, [('real', 'inputnode.bold_minimal')]),
-            (to_cartesian, imaginary_space_wf, [('imaginary', 'inputnode.bold_minimal')]),
+            (inputnode, real_space_wf, [('real', 'inputnode.bold_minimal')]),
+            (inputnode, imaginary_space_wf, [('imaginary', 'inputnode.bold_minimal')]),
             (real_space_wf, to_polar_space, [('outputnode.bold', 'real')]),
             (imaginary_space_wf, to_polar_space, [('outputnode.bold', 'imaginary')]),
         ])  # fmt:skip
-        return _init_delta_phase(slug, to_polar_space, polar_mem_gb)
-
-    # Unwrap the resampled phase in space, in the BOLD reference space
-    unwrap_boldref = _init_unwrap(
-        '_boldref',
-        phase_from=(to_polar, 'phase'),
-        magnitude_from=(to_polar, 'magnitude'),
-    )
+        return _init_delta_phase(slug, (to_polar_space, 'phase'), polar_mem_gb)
 
     if config.workflow.regression_method:
         # Resample the slice-timing corrected magnitude to the BOLD reference space
@@ -706,7 +1056,7 @@ def init_single_run_wf(bold_file, selected=None):
         )
         workflow.connect([
             (inputnode, phase_regression_wf, [('bold_mask', 'inputnode.bold_mask')]),
-            (unwrap_boldref, phase_regression_wf, [('unwrapped', 'inputnode.phase')]),
+            (inputnode, phase_regression_wf, [('phase_unwrapped', 'inputnode.phase')]),
             (mag_boldref_wf, phase_regression_wf, [('outputnode.bold', 'inputnode.magnitude')]),
         ])  # fmt:skip
 
@@ -721,7 +1071,7 @@ def init_single_run_wf(bold_file, selected=None):
             name='calc_jolt',
             mem_gb=laynii_mem_gb,
         )
-        workflow.connect([(denoise_buffer, calc_jolt, [('phase', 'in_file')])])
+        workflow.connect([(inputnode, calc_jolt, [('phase', 'in_file')])])
 
     if config.workflow.jump:
         # Calculate phase jump
@@ -730,7 +1080,7 @@ def init_single_run_wf(bold_file, selected=None):
             name='calc_jump',
             mem_gb=laynii_mem_gb,
         )
-        workflow.connect([(denoise_buffer, calc_jump, [('phase', 'in_file')])])
+        workflow.connect([(inputnode, calc_jump, [('phase', 'in_file')])])
 
     if config.workflow.laplacian:
         # Run Laplacian
@@ -739,7 +1089,7 @@ def init_single_run_wf(bold_file, selected=None):
             name='calc_laplacian',
             mem_gb=laynii_mem_gb,
         )
-        workflow.connect([(denoise_buffer, calc_laplacian, [('phase', 'in_file')])])
+        workflow.connect([(inputnode, calc_laplacian, [('phase', 'in_file')])])
 
     if qsm:
         # fMRIPrep's brain mask, brought onto the raw grid (with its distortions, if
@@ -816,10 +1166,8 @@ def init_single_run_wf(bold_file, selected=None):
         (inputnode, bold_confounds_wf, [
             ('bold_mask', 'inputnode.bold_mask'),
             ('boldref', 'inputnode.boldref'),
-        ]),
-        (unwrap_boldref, bold_confounds_wf, [('unwrapped', 'inputnode.phase')]),
-        (to_polar, bold_confounds_wf, [('magnitude', 'inputnode.magnitude')]),
-        (denoise_buffer, bold_confounds_wf, [
+            ('phase_unwrapped', 'inputnode.phase'),
+            ('magnitude_boldref', 'inputnode.magnitude'),
             ('magnitude', 'inputnode.magnitude_native'),
             ('phase', 'inputnode.phase_native'),
         ]),
@@ -1311,21 +1659,20 @@ def init_single_run_wf(bold_file, selected=None):
 
     # The run is described once, in the workflow of its first echo: the other echoes are
     # processed alike, and only the first reconstructs the susceptibility maps
-    echoes = _run_echoes_selected(bold_file, selected)
-    if echoes[0] == str(bold_file):
+    if first:
         workflow.__desc__ = _run_description(
             denoise_method=config.workflow.thermal_denoise_method,
             slice_timing=stc.tzero if stc.apply else None,
             stc_source=stc.source,
             fieldmap=run_inputs.fmap_id,
             jacobian=generation.jacobian,
-            multiecho=multiecho,
+            multiecho=n_echoes > 1,
             # The phase is always unwrapped, as the confounds are computed from it;
             # --unwrap would only control whether the unwrapped phase is written out.
             unwrap=True,
             laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
             delta_phase=bool(config.workflow.delta_phase),
-            n_echoes=len(echoes),
+            n_echoes=n_echoes,
             qsm=(
                 {
                     'n_echoes': len(qsm['magnitude']),
@@ -1353,34 +1700,22 @@ def init_single_run_wf(bold_file, selected=None):
 
 
 def _run_echoes_selected(bold_file, selected=None):
-    """The echoes of the run of ``bold_file`` that are processed, first echo first.
+    """The echoes of the run of ``bold_file`` that are processed, in echo order.
 
     ``selected`` is every raw BOLD file being processed; without it, every echo of the
-    run is. A run without echoes is its own only echo.
+    run is. A run without echoes is its own only echo. The echoes are ordered by their
+    echo number, not by name (``echo-2`` before ``echo-10``), because warpkit unwraps
+    them in the order given.
     """
-    from fmripost.utils.collect import first_echoes, run_echoes
+    from bids.layout import parse_file_entities
+    from fmripost.utils.collect import run_echoes
 
     echoes = [str(path) for path in run_echoes(bold_file)]
     if selected is not None:
         chosen = {str(path) for path in selected}
         echoes = [path for path in echoes if path in chosen] or [str(bold_file)]
 
-    first = first_echoes(echoes)
-    return first + [path for path in echoes if path not in first]
-
-
-def _builds_qsm(bold_file, selected=None):
-    """Whether the workflow of ``bold_file`` reconstructs the run's susceptibility maps.
-
-    They are requested with ``--fqsm`` or ``--epi-qsm``, and combine every echo of a run,
-    so only the workflow of one echo of a run reconstructs them: the first of the run's
-    echoes in ``selected`` (the files postprocessed, which filters may limit to some
-    echoes), or of all its echoes without ``selected``.
-    """
-    if not (config.workflow.fqsm or config.workflow.epi_qsm):
-        return False
-
-    return _run_echoes_selected(bold_file, selected)[0] == str(bold_file)
+    return sorted(echoes, key=lambda path: int(parse_file_entities(path).get('echo') or 0))
 
 
 def _qsm_inputs(bold_file, metadata):
@@ -1443,9 +1778,8 @@ def _check_unsupported_options():
 
     if config.workflow.unwrap_phase:
         raise NotImplementedError(
-            'Writing out unwrapped phase data (--unwrap) is not yet implemented: ROMEO does '
-            'not unwrap single-echo phase data reliably enough. It will be available with '
-            'multi-echo support. The phase is still unwrapped internally, for the confounds '
+            'Writing out unwrapped phase data (--unwrap) is not yet implemented. The phase '
+            'is still unwrapped internally (across echoes and over time), for the confounds '
             'and phase regression.'
         )
 
@@ -1871,10 +2205,14 @@ def _run_description(
     >>> 'complex division' in delta and 'chen2019phase' in delta
     True
     >>> qsm = {'n_echoes': 3, 'two_pass': True, 'fqsm': True, 'epi_qsm': True}
-    >>> me = _run_description(None, None, False, True, [], qsm=qsm, n_echoes=3)
+    >>> me = _run_description(None, None, True, True, [], qsm=qsm, n_echoes=3)
     >>> 'nonlinear fit' in me and '2D V-SHARP' in me and 'karsa2020' in me and 'EPI-QSM' in me
     True
-    >>> 'Each of the 3 echoes' in me and 'except for the magnetic susceptibility' in me
+    >>> 'Each of the 3 echoes' in me and 'phase unwrapping and the magnetic susceptibility' in me
+    True
+    >>> 'warpkit' in me and 'MCPC-3D-S' in me and 'over time' in me
+    True
+    >>> 'over time' in text and 'medic' in text
     True
     >>> [line for line in me.splitlines() if line.startswith('#')]
     ['### Phase data preparation', '### Quantitative susceptibility mapping']
@@ -1890,14 +2228,14 @@ def _run_description(
     # Preparation of the phase (and magnitude) data
     prep = []
     if n_echoes > 1:
-        but = (
-            ', except for the magnetic susceptibility, which was estimated from all of them'
+        joint = (
+            'the phase unwrapping and the magnetic susceptibility'
             if qsm
-            else ''
+            else 'the phase unwrapping'
         )
         prep.append(
             f'Each of the {n_echoes} echoes of the run was processed separately, as\n'
-            f'described below{but}.'
+            f'described below, except for {joint}, which used all of them.'
         )
 
     text = 'The raw phase data were rescaled to radians.'
@@ -1941,17 +2279,24 @@ unchanged)"""
     text += ', and converted back to magnitude and phase.'
     prep.append(text)
 
-    if unwrap:
-        if multiecho:
-            prep.append(
-                'The phase data of all echoes were unwrapped jointly with *warpkit*, '
-                'which uses ROMEO [@romeo].'
-            )
-        else:
-            prep.append(
-                'The phase data were unwrapped in space with ROMEO [@romeo], '
-                'guided by the magnitude data.'
-            )
+    if unwrap and multiecho:
+        prep.append("""\
+The phase data of all echoes were unwrapped jointly in the BOLD reference space with
+*warpkit* [@medic], volume by volume: the phase offset of each voxel was estimated from
+the first two echoes (MCPC-3D-S) and removed, the echoes were unwrapped together with
+ROMEO [@romeo], and each later echo was shifted by the multiple of 2π that best matched
+a magnitude-weighted linear fit of the phase over echo time.
+The phase was then unwrapped over time: each voxel of each volume was shifted by the
+multiple of 2π that brought its first-echo phase closest to its average over the volumes
+whose first-echo phase correlated with that volume above 0.98 within a brain mask, and
+the later echoes were corrected against the fit again.""")
+    elif unwrap:
+        prep.append("""\
+The phase data were unwrapped in the BOLD reference space with ROMEO [@romeo], volume by
+volume, guided by the magnitude data, and then over time, following *warpkit* [@medic]:
+each voxel of each volume was shifted by the multiple of 2π that brought it closest to
+its average over the volumes whose unwrapped phase correlated with that volume above 0.98
+within the brain mask.""")
 
     sections.append(_section('Phase data preparation', prep))
 

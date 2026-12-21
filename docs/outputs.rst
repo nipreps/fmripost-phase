@@ -87,9 +87,9 @@ With ``--cifti-output``, series are also written as CIFTI dense time series
 The phase change (``desc-deltaPhase``) wraps, so it is not written on surfaces or in CIFTI.
 
 **Unwrapped phase data**.
-Writing out unwrapped phase data (``--unwrap``) is not implemented yet:
-ROMEO does not unwrap single-echo phase data reliably enough,
-and the option will be implemented with multi-echo support.
+Writing out unwrapped phase data (``--unwrap``) is not implemented yet.
+The phase is still unwrapped internally, for the confounds and phase regression
+(see :ref:`workflows_unwrap`).
 
 **Phase regression outputs**.
 Phase regression confounds are stored in the ``func/`` subfolder,
@@ -231,10 +231,9 @@ an accompanying *confounds* file will be generated.
 *fMRIPost-Phase* outputs a set of confounds that can be used to denoise the data.
 These are stored in a TSV file (``desc-confounds_timeseries.tsv``) and a JSON file
 (``desc-confounds_timeseries.json``) that contains metadata about the confounds.
-Each echo of a multi-echo run is postprocessed on its own, so each echo has its own
-confounds file, with the run's ``echo`` entity.
+Each echo of a multi-echo run has its own confounds file, with the run's ``echo`` entity.
 
-Confounds_ are saved as a :abbr:`TSV (tab-separated value)` file::
+Confounds are saved as a :abbr:`TSV (tab-separated value)` file::
 
   sub-<label>/
     func/
@@ -260,15 +259,19 @@ Confounds and "carpet"-plot on the visual reports
 The visual reports provide several sections per task and run to aid designing
 a denoising strategy for subsequent analysis.
 Some of the estimated confounds are plotted with a "carpet" visualization of the
-:abbr:`BOLD (blood-oxygen level-dependent)` time series [Power2016]_.
+:abbr:`BOLD (blood-oxygen level-dependent)` time series [Power2017]_.
 An example of these plots follows:
 
-See implementation on :mod:`~fmripost_phase.workflows.bold.confounds.init_bold_confs_wf`.
+See implementation on :func:`~fmripost_phase.workflows.confounds.init_bold_confs_wf`.
 
 
 References
 ----------
 
+.. [Behzadi2007] Behzadi Y, Restom K, Liau J, Liu TT (2007). A component based noise
+   correction method (CompCor) for BOLD and perfusion based fMRI. *NeuroImage*
+   37(1):90-101.
+   doi:`10.1016/j.neuroimage.2007.04.042 <https://doi.org/10.1016/j.neuroimage.2007.04.042>`_
 .. [Chen2016] Chen Z, Calhoun V (2016). T2* phase imaging and processing for brain
    functional magnetic susceptibility (χ) mapping. *Biomedical Physics & Engineering
    Express* 2(2):025015. doi:`10.1088/2057-1976/2/2/025015
@@ -285,3 +288,6 @@ References
    Quantitative Susceptibility Mapping (fQSM) in modern neuroimaging research.
    *NeuroImage* 244:118574.
    doi:`10.1016/j.neuroimage.2021.118574 <https://doi.org/10.1016/j.neuroimage.2021.118574>`_
+.. [Power2017] Power JD (2017). A simple but useful way to assess fMRI scan qualities.
+   *NeuroImage* 154:150-158.
+   doi:`10.1016/j.neuroimage.2016.08.009 <https://doi.org/10.1016/j.neuroimage.2016.08.009>`_

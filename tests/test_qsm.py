@@ -477,6 +477,14 @@ def test_phase_to_radians():
         # Beyond the 12-bit range
         phase_scale(np.array([-4096, 4096]))
 
+    # Unsigned 12-bit integers cover the whole circle, decided from every echo together
+    assert phase_scale(np.array([0, 4095])) == 2 * np.pi / 4096
+    assert phase_scale(np.array([100, 1500]), np.array([0, 4000])) == 2 * np.pi / 4096
+    # Positive integers spanning less than half of [0, 4095] stay signed 12-bit
+    assert phase_scale(np.array([0, 1000])) == np.pi / 4096
+    # Any negative value makes them signed
+    assert phase_scale(np.array([-1, 4095])) == np.pi / 4096
+
 
 def test_mask_follows_head_motion():
     """A mask moves to where the head is in a volume, and back to the reference."""
