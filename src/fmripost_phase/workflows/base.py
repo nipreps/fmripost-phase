@@ -921,7 +921,11 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
 
     from fmripost_phase.interfaces.bids import DerivativesDataSink
-    from fmripost_phase.interfaces.complex import CartesianToPolar, DeltaPhase
+    from fmripost_phase.interfaces.complex import (
+        CartesianToPolar,
+        DeltaPhase,
+        estimate_complex_mem_gb,
+    )
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.plotting import EPIQSMPlot
     from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
@@ -1004,7 +1008,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         delta_phase_boldref = _init_delta_phase(
             'boldref',
             (inputnode, 'phase_boldref'),
-            mem_gb['filesize'] * 4,
+            estimate_complex_mem_gb(bold_shape),
         )
 
     def _init_delta_phase_space(space_plan):
@@ -1015,7 +1019,13 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         and the phase change is computed there.
         """
         slug = space_slug(space_plan)
-        polar_mem_gb = mem_gb['resampled'] * 4
+        # Both steps hold the series on the grid of the space
+        polar_mem_gb = estimate_complex_mem_gb(
+            (
+                *target_shape(_target_grid(space_plan), run_inputs.boldrefs['run'])[:3],
+                bold_shape[3],
+            ),
+        )
         real_space_wf = _init_resample_wf(
             f'real_{slug}_wf',
             space_plan,

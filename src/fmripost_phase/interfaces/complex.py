@@ -43,6 +43,24 @@ def _float_image(data, reference):
     return img
 
 
+def estimate_complex_mem_gb(shape):
+    """Estimate the peak memory, in GB, of :class:`CartesianToPolar` or :class:`DeltaPhase`.
+
+    Both hold several float32 and complex64 copies of the series on the grid they work
+    on, ``shape`` (with time last): measured peaks were 25 (``CartesianToPolar``) and
+    21 (``DeltaPhase``) bytes per voxel of the series, from 2.4 to 5.1 GB on 243-volume
+    series of 0.5 to 0.8 GB as float32. The estimate allows 28 bytes per voxel, plus
+    0.3 GB for the interpreter.
+
+    Examples
+    --------
+    >>> round(estimate_complex_mem_gb((91, 109, 91, 243)), 2)
+    6.02
+
+    """
+    return 0.3 + 28 * float(np.prod(shape, dtype='f8')) / 1024**3
+
+
 class _CartesianToPolarInputSpec(BaseInterfaceInputSpec):
     real = File(exists=True, desc='Real-valued image')
     imaginary = File(exists=True, desc='Imaginary-valued image')
