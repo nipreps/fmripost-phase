@@ -31,7 +31,22 @@ the raw dataset is the ``bids_dir`` argument, and fMRIPrep's outputs are given w
 ``--derivatives`` (``fmriprep=/path/to/fmriprep``), which is required.
 The raw BIDS dataset should contain both magnitude (``part-mag``) and phase (``part-phase``)
 data for the BOLD runs.
-Each echo of a multi-echo run is postprocessed on its own.
+Each echo of a multi-echo run is postprocessed on its own, except that the phase of all
+echoes is unwrapped together (see :ref:`workflows_unwrap`), and the susceptibility maps
+combine the echoes (see :ref:`workflows_qsm`).
+
+.. _workflows_phase_units:
+
+The phase is converted to radians with one fixed scale for every echo of a run,
+so the phase differences between echoes are kept.
+It must be in radians already, or in Siemens' 12-bit units:
+
+- [-4096, 4095], usually stored as unsigned integers with a scale factor and offset in the
+  NIfTI header, where 4096 corresponds to π; or
+- [0, 4095], integers without negative values that span more than half of that range,
+  where 4096 corresponds to 2π.
+
+Otherwise, the workflow stops with an error.
 
 The fMRIPrep derivatives should include the images and transforms needed to process the
 raw data, including:
@@ -91,18 +106,51 @@ correct the run, and ``--ignore slicetiming`` to never correct them.
 The phase data are never slice-timing corrected.
 
 
+.. _workflows_unwrap:
+
 ****************
 Phase Unwrapping
 ****************
 
-The phase data are unwrapped in space with ROMEO, in BOLD reference space,
-after they are resampled there through their real and imaginary parts.
+The phase data are unwrapped in space, across echoes (for multi-echo runs), and over time.
+This is done in the BOLD reference space, after the data are resampled there through their
+real and imaginary parts (see `Resampling to BOLD Reference Space`_):
+head motion is corrected there, so each voxel can be compared across volumes.
+
+**Multi-echo runs** are unwrapped with
+`warpkit <https://github.com/vanandrew/warpkit>`_, using all echoes together.
+For each volume:
+
+1. The phase offset of each voxel is estimated from the first two echoes (MCPC-3D-S)
+   and removed.
+2. The echoes are unwrapped together in space with ROMEO.
+3. Each later echo is shifted by the multiple of 2π that best matches a
+   magnitude-weighted linear fit of the phase over echo time.
+
+The volumes are then made consistent over time.
+Each voxel of each volume is shifted by the multiple of 2π that brings its first-echo phase
+closest to its average over similar volumes: those whose first-echo phase correlates with
+that volume above 0.98 within a brain mask.
+The later echoes are then corrected against the fit over echo time again.
+
+This needs the ``EchoTime`` of every echo, and the workflow stops with an error if one is
+missing.
+If only some echoes of a run are selected, only those are unwrapped together.
+warpkit stretches the range of the first volume's phase onto [-π, π], so it expects phase
+that covers the full range, as the noise outside the head normally does.
+fMRIPost-Phase logs a warning if it does not (for example, because the phase was masked),
+as the unwrapped phase may then be scaled incorrectly.
+
+**Single-echo runs** are unwrapped in space with ROMEO, volume by volume,
+guided by the magnitude data.
+The volumes are then made consistent over time in the same way as warpkit does for the
+first echo, with correlations computed within fMRIPrep's brain mask.
+
 The unwrapped phase is used for the confounds and for phase regression.
-Writing it out (``--unwrap``) is not implemented yet, and the workflow stops with an
-error if it is requested:
-ROMEO does not unwrap single-echo phase data reliably enough,
-and unwrapping errors are spread further when the unwrapped phase is resampled to other spaces.
-It will be implemented with multi-echo support, which ROMEO unwraps more reliably.
+The other phase derivatives are computed from the wrapped phase, and the susceptibility
+maps have their own unwrapping step (see :ref:`workflows_qsm`).
+Writing out the unwrapped phase (``--unwrap``) is not implemented yet, and the workflow
+stops with an error if it is requested.
 
 
 **********************************
@@ -193,9 +241,8 @@ EPI-QSM pipeline of Kiersnowski et al. (2025, doi:10.1002/mrm.30267).
 The echoes of a multi-echo run are combined, so the maps are built once per run, in the
 workflow of its first echo, from the raw magnitude and phase of every echo
 (without thermal denoising). The BOLD metadata must give ``MagneticFieldStrength``.
-The phase of every echo is converted to radians with the same, fixed scale: it must be in
-radians already, or in Siemens units, [-4096, 4095] (usually stored as unsigned integers
-with a scale factor and offset in the NIfTI header); otherwise, the workflow stops with
+The phase of every echo is converted to radians with the same, fixed scale (see
+:ref:`the phase units <workflows_phase_units>`); in other units, the workflow stops with
 an error. All echoes must share one grid.
 Without ``SliceEncodingDirection`` in the metadata, the slices are assumed to be along
 the image's third axis, with a warning (an error with ``--error-on-warnings``).

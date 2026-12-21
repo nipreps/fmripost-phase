@@ -35,7 +35,8 @@ give the raw BIDS dataset as the BIDS directory and the fMRIPrep derivatives wit
 
 - The raw dataset must include both magnitude (`part-mag`) and phase (`part-phase`)
   data for the BOLD runs.
-  Each echo of a multi-echo run is processed on its own.
+  The phase of all echoes of a multi-echo run is unwrapped together, across echoes and
+  over time; most other steps process each echo on its own.
 - The derivatives must include fMRIPrep's head-motion transforms (`desc-hmc_xfm`),
   its BOLD reference (`desc-coreg_boldref`) and brain mask, its confounds,
   its BOLD reference-to-anatomical transform (`desc-coreg_xfm`) and, if fMRIPrep

@@ -87,9 +87,9 @@ With ``--cifti-output``, series are also written as CIFTI dense time series
 The phase change (``desc-deltaPhase``) wraps, so it is not written on surfaces or in CIFTI.
 
 **Unwrapped phase data**.
-Writing out unwrapped phase data (``--unwrap``) is not implemented yet:
-ROMEO does not unwrap single-echo phase data reliably enough,
-and the option will be implemented with multi-echo support.
+Writing out unwrapped phase data (``--unwrap``) is not implemented yet.
+The phase is still unwrapped internally, for the confounds and phase regression
+(see :ref:`workflows_unwrap`).
 
 **Phase regression outputs**.
 Phase regression confounds are stored in the ``func/`` subfolder,
@@ -231,8 +231,7 @@ an accompanying *confounds* file will be generated.
 *fMRIPost-Phase* outputs a set of confounds that can be used to denoise the data.
 These are stored in a TSV file (``desc-confounds_timeseries.tsv``) and a JSON file
 (``desc-confounds_timeseries.json``) that contains metadata about the confounds.
-Each echo of a multi-echo run is postprocessed on its own, so each echo has its own
-confounds file, with the run's ``echo`` entity.
+Each echo of a multi-echo run has its own confounds file, with the run's ``echo`` entity.
 
 Confounds_ are saved as a :abbr:`TSV (tab-separated value)` file::
 

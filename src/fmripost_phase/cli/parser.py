@@ -216,9 +216,9 @@ def _build_parser(**kwargs):
         action='store_true',
         default=False,
         help=(
-            'Write out unwrapped phase data. Not implemented yet: ROMEO does not unwrap '
-            'single-echo phase data reliably enough to write it out, so this option will '
-            'be available with multi-echo support.'
+            'Write out unwrapped phase data. Not implemented yet: the phase is only '
+            'unwrapped internally (across echoes and over time), for the confounds and '
+            'phase regression.'
         ),
     )
     g_phase.add_argument(
