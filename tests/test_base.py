@@ -27,6 +27,7 @@ import json
 import nibabel as nb
 import numpy as np
 import pytest
+from fmripost.workflows.runs import estimate_datasink_mem_gb
 
 from fmripost_phase import config
 from fmripost_phase.utils.docs import mock_config
@@ -232,6 +233,19 @@ def test_init_echo_postproc_wf_resampling(phase_config):
     sources = run_wf.get_node('ds_phaseDenoised_func').inputs.meta_dict['Sources']
     assert any('part-mag_bold' in source for source in sources)
     assert not any('coreg_xfm' in source for source in sources)
+
+
+def test_init_echo_postproc_wf_datasink_memory(phase_config):
+    """Each series is written out with an estimate of the memory that reading it needs."""
+    run_wf = _echo_wf(_bold_file())
+    # The mock series has 10 volumes
+    ds_mni = run_wf.get_node('ds_jolt_MNI152NLin6Asym_res_2')
+    assert ds_mni.mem_gb == pytest.approx(estimate_datasink_mem_gb((91, 109, 91, 10)))
+    # Nipype's default, for nodes without an estimate
+    assert ds_mni.mem_gb > 0.2
+
+    for slug in ('func', 'T1w'):
+        assert run_wf.get_node(f'ds_jolt_{slug}')._mem_gb is not None, slug
 
 
 def test_init_echo_postproc_wf_delta_phase(phase_config):
@@ -896,7 +910,7 @@ def test_init_echo_postproc_wf_epi_qsm_without_aseg(phase_config):
 
 
 @pytest.fixture
-def surface_plans(monkeypatch):
+def surface_plans(monkeypatch, tmp_path):
     """Plan fsnative and CIFTI (fsLR, 91k) output spaces, with fake surface workflows.
 
     The mock dataset has no surfaces, so ``plan_run`` adds the surface plans to the plan
@@ -913,8 +927,15 @@ def surface_plans(monkeypatch):
 
     calls = {'surface': [], 'cifti': [], 'internal_anat': False}
     plan_run = planning.plan_run
+    # The planner only generates surfaces with the subject's own
+    midthickness = {}
+    for hemi in 'LR':
+        midthickness[hemi] = str(tmp_path / f'hemi-{hemi}_midthickness.surf.gii')
+        coordinates = nb.gifti.GiftiDataArray(np.zeros((12, 3), dtype='float32'))
+        nb.GiftiImage(darrays=[coordinates]).to_filename(midthickness[hemi])
 
     def _plan_run(*args, **kwargs):
+        args[0].surfaces['midthickness'] = midthickness
         run_plan = plan_run(*args, **kwargs)
         spaces = list(run_plan.spaces)
         [anat] = [space_plan for space_plan in spaces if space_plan.kind == 'anat']
@@ -988,6 +1009,7 @@ def test_init_echo_postproc_wf_surfaces(phase_config, surface_plans):
     # Series on fsnative, from the series in the anatomical reference
     ds_jolt = run_wf.get_node('ds_jolt_fsnative')
     assert ds_jolt.inputs.hemi == ['L', 'R']
+    assert ds_jolt.mem_gb == pytest.approx(estimate_datasink_mem_gb((12, 10)))
     assert ds_jolt.inputs.space == 'fsnative'
     assert ds_jolt.inputs.part == 'phase'
     assert ds_jolt.inputs.desc == 'jolt'

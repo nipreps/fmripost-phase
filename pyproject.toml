@@ -24,7 +24,7 @@ dependencies = [
   # CIFTI datasink, maps in every output space), until it is in a fmripost release;
   # then restore "fmripost >= <that release>". PyPI rejects direct references, so
   # fMRIPost-Phase can't be released while this pin is here.
-  "fmripost @ git+https://github.com/nipreps/fmripost.git@4f1c26b710056ca956b3e16b5d8ef91c3fe3ffe9",
+  "fmripost @ git+https://github.com/nipreps/fmripost.git@4307986e09f1163d5a7e98ee1a020f2f8193dca3",
   "matplotlib >= 3.10",
   "migas >= 0.4.0",
   "msgspec >= 0.19",

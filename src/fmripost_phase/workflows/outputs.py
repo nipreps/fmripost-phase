@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from fmripost.workflows.runs import estimate_datasink_mem_gb
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 from niworkflows.interfaces.bids import BIDSURI
 
 from fmripost_phase import config
-from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
 from fmripost_phase.interfaces.bids import DerivativesDataSink
 
 
@@ -18,6 +18,7 @@ def init_ds_bold_native_wf(
     multiecho: bool,
     bold_output: bool,
     all_metadata: list[dict],
+    bold_shape: tuple | None = None,
     name='ds_bold_native_wf',
 ) -> pe.Workflow:
     metadata = all_metadata[0]
@@ -67,7 +68,7 @@ def init_ds_bold_native_wf(
                 **timing_parameters,
             ),
             name='ds_bold',
-            mem_gb=DEFAULT_MEMORY_MIN_GB,
+            mem_gb=estimate_datasink_mem_gb(bold_shape),
         )
         workflow.connect([
             (inputnode, ds_bold, [
@@ -93,8 +94,7 @@ def init_ds_bold_native_wf(
                 **t2star_meta,
             ),
             name='ds_t2star_bold',
-            run_without_submitting=True,
-            mem_gb=DEFAULT_MEMORY_MIN_GB,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         workflow.connect([
             (inputnode, ds_t2star, [
@@ -117,8 +117,7 @@ def init_ds_bold_native_wf(
             ),
             iterfield=['source_file', 'in_file', 'meta_dict'],
             name='ds_bold_echos',
-            run_without_submitting=True,
-            mem_gb=DEFAULT_MEMORY_MIN_GB,
+            mem_gb=estimate_datasink_mem_gb(bold_shape),
         )
         ds_bold_echos.inputs.meta_dict = [{'EchoTime': md['EchoTime']} for md in all_metadata]
         workflow.connect([

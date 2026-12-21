@@ -37,6 +37,7 @@ def init_svht_wf(
     phase
         Denoised phase series, in radians (-pi to pi)
     """
+    from fmripost.workflows.runs import estimate_datasink_mem_gb
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -96,7 +97,7 @@ def init_svht_wf(
             datatype='figures',
         ),
         name='ds_report_noise',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([
         (merge_noise, plot_noise, [('out', 'noise_files')]),
