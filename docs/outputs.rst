@@ -233,7 +233,7 @@ These are stored in a TSV file (``desc-confounds_timeseries.tsv``) and a JSON fi
 (``desc-confounds_timeseries.json``) that contains metadata about the confounds.
 Each echo of a multi-echo run has its own confounds file, with the run's ``echo`` entity.
 
-Confounds_ are saved as a :abbr:`TSV (tab-separated value)` file::
+Confounds are saved as a :abbr:`TSV (tab-separated value)` file::
 
   sub-<label>/
     func/
@@ -259,15 +259,19 @@ Confounds and "carpet"-plot on the visual reports
 The visual reports provide several sections per task and run to aid designing
 a denoising strategy for subsequent analysis.
 Some of the estimated confounds are plotted with a "carpet" visualization of the
-:abbr:`BOLD (blood-oxygen level-dependent)` time series [Power2016]_.
+:abbr:`BOLD (blood-oxygen level-dependent)` time series [Power2017]_.
 An example of these plots follows:
 
-See implementation on :mod:`~fmripost_phase.workflows.bold.confounds.init_bold_confs_wf`.
+See implementation on :func:`~fmripost_phase.workflows.confounds.init_bold_confs_wf`.
 
 
 References
 ----------
 
+.. [Behzadi2007] Behzadi Y, Restom K, Liau J, Liu TT (2007). A component based noise
+   correction method (CompCor) for BOLD and perfusion based fMRI. *NeuroImage*
+   37(1):90-101.
+   doi:`10.1016/j.neuroimage.2007.04.042 <https://doi.org/10.1016/j.neuroimage.2007.04.042>`_
 .. [Chen2016] Chen Z, Calhoun V (2016). T2* phase imaging and processing for brain
    functional magnetic susceptibility (χ) mapping. *Biomedical Physics & Engineering
    Express* 2(2):025015. doi:`10.1088/2057-1976/2/2/025015
@@ -284,3 +288,6 @@ References
    Quantitative Susceptibility Mapping (fQSM) in modern neuroimaging research.
    *NeuroImage* 244:118574.
    doi:`10.1016/j.neuroimage.2021.118574 <https://doi.org/10.1016/j.neuroimage.2021.118574>`_
+.. [Power2017] Power JD (2017). A simple but useful way to assess fMRI scan qualities.
+   *NeuroImage* 154:150-158.
+   doi:`10.1016/j.neuroimage.2016.08.009 <https://doi.org/10.1016/j.neuroimage.2016.08.009>`_
