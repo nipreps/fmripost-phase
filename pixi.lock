@@ -7213,7 +7213,7 @@ packages:
   - sdcflows>=2.18.0
   - sentry-sdk>=2.0,<3
   - smriprep>=0.21.0
-  - templateflow>=25.0,<27
+  - templateflow>=25.0
   - toml>=0.10
   - warpkit>=1.5.0
   requires_python: '>=3.13'
