@@ -4,6 +4,7 @@ from pathlib import Path
 
 import nibabel as nb
 import numpy as np
+import pytest
 from fmripost.utils.planning import SpacePlan
 
 from fmripost_phase.interfaces.bids import DerivativesDataSink
@@ -78,3 +79,30 @@ def test_cifti_map(tmp_path):
         dismiss_entities=['echo', 'part'],
     )
     assert out_files == ['sub-01/func/sub-01_task-rest_space-fsLR_den-91k_Chimap.dscalar.nii']
+
+
+@pytest.mark.parametrize(
+    ('suffix', 'extension'),
+    [('bold', 'nii.gz'), ('timeseries', 'tsv'), ('physio', 'tsv.gz')],
+)
+def test_output_names_keep_run_entities(suffix, extension):
+    """Runs that differ in one entity have different output names."""
+    from bids.layout.writing import build_path
+
+    entities = {
+        'subject': '01',
+        'task': 'rest',
+        'acquisition': 'a',
+        'ceagent': 'b',
+        'reconstruction': 'c',
+        'direction': 'AP',
+        'run': 1,
+        'part': 'mag',
+        'chunk': 2,
+        'suffix': suffix,
+        'extension': extension,
+    }
+    assert build_path(entities, DerivativesDataSink._file_patterns) == (
+        'sub-01/func/sub-01_task-rest_acq-a_ce-b_rec-c_dir-AP_run-1_part-mag_chunk-2'
+        f'_{suffix}.{extension}'
+    )
