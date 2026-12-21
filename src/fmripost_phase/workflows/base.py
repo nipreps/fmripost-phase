@@ -460,6 +460,27 @@ class EchoInputs:
         return resample_wf
 
 
+def estimate_datasink_mem_gb(target_shape, n_volumes):
+    """Estimate the memory, in GB, of writing out a series in one space.
+
+    A datasink that corrects a NIfTI header reads the whole series, in its own type
+    (float32, for every derivative of fMRIPost-Phase), on top of what Python and its
+    imports take. Without an estimate, *Nipype* assumes 0.2 GB, and runs as many
+    datasinks at once as there are processors.
+
+    Examples
+    --------
+    >>> round(estimate_datasink_mem_gb((110, 110, 72), 243), 2)
+    0.99
+    >>> round(estimate_datasink_mem_gb((91, 109, 91), 1), 2)
+    0.2
+
+    """
+    import numpy as np
+
+    return 0.2 + 4 * n_volumes * int(np.prod(target_shape[:3])) / 1024**3
+
+
 def collect_echo_inputs(bold_file):
     """Collect the inputs of one echo of a run, and plan its processing.
 
@@ -1582,6 +1603,10 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                     **derivative_metadata[derivative],
                 ),
                 name=f'ds_{derivative}_{slug}',
+                mem_gb=estimate_datasink_mem_gb(
+                    target_shape(_target_grid(space_plan), run_inputs.boldrefs['run']),
+                    bold_shape[3],
+                ),
             )
             workflow.connect([(source[0], ds_deriv, [(source[1], 'in_file')])])
 

@@ -34,6 +34,7 @@ from fmripost_phase.utils.utils import _get_wf_name
 from fmripost_phase.workflows.base import (
     _run_echoes_selected,
     collect_bold_files,
+    estimate_datasink_mem_gb,
     init_fmripost_phase_wf,
     init_run_wf,
     init_thermal_denoise_wf,
@@ -232,6 +233,19 @@ def test_init_echo_postproc_wf_resampling(phase_config):
     sources = run_wf.get_node('ds_phaseDenoised_func').inputs.meta_dict['Sources']
     assert any('part-mag_bold' in source for source in sources)
     assert not any('coreg_xfm' in source for source in sources)
+
+
+def test_init_echo_postproc_wf_datasink_memory(phase_config):
+    """Each series is written out with an estimate of the memory that reading it needs."""
+    run_wf = _echo_wf(_bold_file())
+    # The mock series has 10 volumes
+    ds_mni = run_wf.get_node('ds_jolt_MNI152NLin6Asym_res_2')
+    assert ds_mni.mem_gb == pytest.approx(estimate_datasink_mem_gb((91, 109, 91), 10))
+    # Nipype's default, for nodes without an estimate
+    assert ds_mni.mem_gb > 0.2
+
+    for slug in ('func', 'T1w'):
+        assert run_wf.get_node(f'ds_jolt_{slug}')._mem_gb is not None, slug
 
 
 def test_init_echo_postproc_wf_delta_phase(phase_config):
