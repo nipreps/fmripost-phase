@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from fmriprep.utils.bids import dismiss_echo
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 from niworkflows.interfaces.bids import BIDSURI
@@ -64,7 +63,7 @@ def init_ds_bold_native_wf(
                 compress=True,
                 SkullStripped=multiecho,
                 TaskName=metadata.get('TaskName'),
-                dismiss_entities=dismiss_echo(),
+                dismiss_entities=['echo'],
                 **timing_parameters,
             ),
             name='ds_bold',
@@ -90,7 +89,7 @@ def init_ds_bold_native_wf(
                 space='boldref',
                 suffix='T2starmap',
                 compress=True,
-                dismiss_entities=dismiss_echo(),
+                dismiss_entities=['echo'],
                 **t2star_meta,
             ),
             name='ds_t2star_bold',

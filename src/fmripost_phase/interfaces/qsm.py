@@ -225,7 +225,8 @@ class MaskToRaw(SimpleInterface):
     output_spec = _MaskToRawOutputSpec
 
     def _run_interface(self, runtime):
-        from fmripost_phase.interfaces.nipost import NiPostResample
+        from fmripost.interfaces.nipost import NiPostResample
+
         from fmripost_phase.utils.qsm import invert_mapping
 
         raw = nb.load(self.inputs.bold_file)

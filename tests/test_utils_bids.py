@@ -2,7 +2,9 @@
 
 import json
 
-from fmripost_phase.utils.bids import write_derivative_description
+from fmripost_phase.utils.bids import (
+    write_derivative_description,
+)
 
 
 def _make_fmriprep_derivatives(root):

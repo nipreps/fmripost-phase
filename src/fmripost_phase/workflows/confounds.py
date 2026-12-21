@@ -65,7 +65,7 @@ def init_bold_confs_wf(
 
     XXX: What about tissue time series from the jolt and/or jump files?
     """
-    from fmriprep.interfaces.confounds import FilterDropped
+    from fmripost.interfaces.confounds import FilterDropped
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
@@ -363,7 +363,7 @@ def init_carpetplot_wf(
     out_carpetplot
         Path of the generated SVG file
     """
-    from fmriprep.interfaces.confounds import FMRISummary
+    from fmripost.interfaces.confounds import FMRISummary
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow

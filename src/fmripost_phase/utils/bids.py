@@ -23,7 +23,7 @@
 """Utilities to handle BIDS inputs.
 
 The fMRIPrep derivatives of a run are collected by the modules shared by the fMRIPost
-pipelines (:mod:`~fmripost_phase.utils.collect`). This module finds what only
+pipelines (:mod:`~fmripost.utils.collect`). This module finds what only
 fMRIPost-Phase needs: the raw phase data of a run, and the transform fMRIPrep's carpet
 plot segmentation is warped with.
 """
@@ -60,7 +60,7 @@ def collect_raw_phase(layout, bold_file: str | Path) -> str:
     ValueError
         If there is no phase series for ``bold_file``, or more than one.
     """
-    from fmripost_phase.utils.collect import run_entities
+    from fmripost.utils.collect import run_entities
 
     query = {
         **run_entities(bold_file),
@@ -94,7 +94,7 @@ def collect_std2anat(
     fmriprep_dirs
         fMRIPrep derivatives datasets.
     entities
-        Run-identifying entities (see :func:`~fmripost_phase.utils.collect.run_entities`).
+        Run-identifying entities (see :func:`~fmripost.utils.collect.run_entities`).
     template
         The template the transform comes from.
 

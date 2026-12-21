@@ -77,6 +77,15 @@ the others have the space's entities (e.g., ``space-T1w`` or
 ``<source_entities>`` are those of the raw magnitude series, without ``part``.
 The sidecar JSON files list the files each derivative was computed from (``Sources``).
 
+On surface output spaces (e.g., ``fsnative``, ``fsLR:den-32k``), each derivative is
+written per hemisphere, with ``hemi-L`` or ``hemi-R`` before the space's entities: series
+as functional GIFTI files (``.func.gii``), and 3D maps as shape GIFTI files
+(``.shape.gii``).
+With ``--cifti-output``, series are also written as CIFTI dense time series
+(``space-fsLR_den-91k_..._bold.dtseries.nii``), and maps as dense scalar files
+(``.dscalar.nii``), each with a JSON sidecar.
+The phase change (``desc-deltaPhase``) wraps, so it is not written on surfaces or in CIFTI.
+
 **Unwrapped phase data**.
 Writing out unwrapped phase data (``--unwrap``) is not implemented yet:
 ROMEO does not unwrap single-echo phase data reliably enough,

@@ -30,6 +30,7 @@ import atexit
 import importlib
 import sys
 import types
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -110,8 +111,11 @@ def _guarded_imports(tree):
     _package_imports(),
     ids=lambda x: str(x.relative_to(PACKAGE_DIR)) if isinstance(x, Path) else x,
 )
-def test_package_imports_resolve(path, module, name):
+def test_package_imports_resolve(path, module, name, monkeypatch):
     """Every fmripost_phase module and name imported anywhere in the package exists."""
+    # Importing fmripost._warnings replaces these for the rest of the session.
+    monkeypatch.setattr(warnings, 'warn', warnings.warn)
+    monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
     mod = importlib.import_module(module)
     if name is not None and name != '*' and not hasattr(mod, name):
         # ``from package import submodule``
@@ -120,7 +124,8 @@ def test_package_imports_resolve(path, module, name):
 
 def test_run_lazy_imports_exist():
     """The modules and functions that cli/run.py imports inside functions exist."""
-    from fmripost_phase.utils.debug import setup_exceptionhook
+    from niworkflows.utils.debug import setup_exceptionhook
+
     from fmripost_phase.utils.telemetry import (
         process_crashfile,
         send_breadcrumb,
@@ -140,7 +145,7 @@ def test_run_lazy_imports_exist():
 
 def test_setup_exceptionhook(monkeypatch):
     """setup_exceptionhook replaces sys.excepthook."""
-    from fmripost_phase.utils.debug import setup_exceptionhook
+    from niworkflows.utils.debug import setup_exceptionhook
 
     monkeypatch.setattr(sys, 'excepthook', sys.excepthook)
     original = sys.excepthook
@@ -348,6 +353,36 @@ def test_main_tracking_branch(monkeypatch, tmp_path, fake_telemetry):
         'status': 'F',
         'status_desc': 'Completed with exitcode 1',
     }
+
+
+def test_main_debug_pdb(monkeypatch, tmp_path, fake_telemetry):
+    """``--debug pdb`` installs NiWorkflows' post-mortem hook and runs the Linear plugin."""
+    import niworkflows.utils.debug
+
+    from fmripost_phase.cli import parser
+    from fmripost_phase.utils.docs import mock_config
+
+    fake_sentry, _ = fake_telemetry
+    hooks = []
+    monkeypatch.setattr(niworkflows.utils.debug, 'setup_exceptionhook', lambda: hooks.append(1))
+    # Before mock_config, so the plugin set outside this test is the one restored
+    monkeypatch.setattr(config.nipype, 'plugin', config.nipype.plugin)
+    with mock_config(), _tracking_main(monkeypatch, tmp_path):
+        tracking_parse_args = parser.parse_args
+
+        def _parse_args():
+            tracking_parse_args()
+            config.execution.debug = ['pdb']
+
+        monkeypatch.setattr(parser, 'parse_args', _parse_args)
+        with pytest.raises(SystemExit):
+            run.main()
+
+        assert config.nipype.plugin == 'Linear'
+
+    assert hooks == [1]
+    # Debugging runs are never tracked
+    fake_sentry.init.assert_not_called()
 
 
 def test_main_reports_successful_run(monkeypatch, tmp_path, fake_telemetry):

@@ -169,8 +169,16 @@ parts are resampled from the run's original grid in a single interpolation step,
 and the phase change is computed there.
 The susceptibility maps (``--fqsm``, ``--epi-qsm``) are reconstructed in the run's original
 grid, and resampled like the phase jolt, jump, and Laplacian (see :ref:`workflows_qsm`).
-CIFTI outputs (``--cifti-output``) are not implemented:
-fMRIPost-Phase cannot sample its derivatives on the cortical surface.
+Surface output spaces and CIFTI outputs (``--cifti-output``) are sampled from the
+derivatives in the anatomical reference (and, for the subcortical structures of CIFTI,
+in its template), as fMRIPrep samples its BOLD series, with fMRIPrep's surfaces and
+registration spheres.
+fMRIPrep's good-voxels mask is used if it wrote one (with ``--project-goodvoxels``),
+unless ``--ignore goodvoxels`` is given; it is never computed.
+Series are written as functional GIFTI files and dense time series, and the 3D maps
+(EPI-QSM and the fraction of volumes near wrapping) as shape GIFTI files and dense
+scalar files.
+The phase change itself wraps, so it is not sampled on surfaces or in CIFTI.
 
 
 .. _workflows_qsm:

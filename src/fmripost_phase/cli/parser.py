@@ -525,9 +525,9 @@ def _build_parser(**kwargs):
         choices=('91k', '170k'),
         type=str,
         help=(
-            'Write CIFTI outputs at this number of grayordinates (default: 91k). '
-            'Not implemented yet: the phase derivatives are computed from the raw data, '
-            'and fMRIPost-Phase cannot sample them on the cortical surface.'
+            'Write CIFTI outputs at this number of grayordinates (default: 91k): the '
+            'derivatives are sampled on the cortical surface, as fMRIPrep samples its '
+            'BOLD series. The phase change (desc-deltaPhase), which wraps, is not.'
         ),
     )
     g_conf.add_argument(
@@ -555,12 +555,14 @@ def _build_parser(**kwargs):
         action='store',
         nargs='+',
         default=[],
-        choices=['slicetiming', 'fmap-jacobian'],
+        choices=['slicetiming', 'fmap-jacobian', 'goodvoxels'],
         help=(
-            'Skip selected processing steps when resampling the raw BOLD series, '
-            "whatever fMRIPrep's records say (a space delimited list).\n"
+            "Skip selected processing steps, whatever fMRIPrep's records say "
+            '(a space delimited list).\n'
             ' * slicetiming: do not slice-timing correct the raw magnitude data\n'
-            ' * fmap-jacobian: do not modulate fieldmap correction by the Jacobian'
+            ' * fmap-jacobian: do not modulate fieldmap correction by the Jacobian\n'
+            ' * goodvoxels: do not use the good-voxels mask fMRIPrep wrote (with its '
+            '--project-goodvoxels) when sampling onto surfaces and CIFTI grayordinates'
         ),
     )
     g_resample.add_argument(

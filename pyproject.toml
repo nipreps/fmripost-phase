@@ -20,8 +20,11 @@ classifiers = [
 dependencies = [
   "acres",
   "codecarbon >= 2",
-  # fMRIPrep moved development from master (now a stub branch) to main
-  "fmriprep >= 26.0.0rc1",
+  # TEMPORARY: fmripost's main branch (echo-combination opt-out, shared surface and
+  # CIFTI datasink, maps in every output space), until it is in a fmripost release;
+  # then restore "fmripost >= <that release>". PyPI rejects direct references, so
+  # fMRIPost-Phase can't be released while this pin is here.
+  "fmripost @ git+https://github.com/nipreps/fmripost.git@4f1c26b710056ca956b3e16b5d8ef91c3fe3ffe9",
   "matplotlib >= 3.10",
   "migas >= 0.4.0",
   "msgspec >= 0.19",
@@ -72,6 +75,10 @@ test = [
   "pytest-cov >= 7.1",
   "pytest-env >= 1.9",
 ]
+
+[tool.hatch.metadata]
+# For the temporary fmripost git pin in dependencies
+allow-direct-references = true
 
 [tool.hatch.version]
 source = "vcs"
@@ -134,6 +141,8 @@ python = "3.14.*"
 ants = ">=2.6"
 # AFNI (3dTshift), ROMEO, LayNii and svht_denoise are not installed from conda:
 # the Docker image downloads or builds them (see Dockerfile)
+# Connectome Workbench (wb_command), for surface (GIFTI) and CIFTI outputs
+connectome-workbench-cli = ">=2.0"
 # nipype workflow graphs; npm tools in the container (svgo);
 # git-annex for TemplateFlow users with DataLad superdatasets
 git-annex = { version = "*", build = "alldep*" }

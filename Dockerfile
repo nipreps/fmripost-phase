@@ -175,7 +175,8 @@ RUN mkdir -p /opt/bids-validator/bin \
 #
 FROM ghcr.io/astral-sh/uv:python3.14-alpine AS templates
 ENV TEMPLATEFLOW_HOME="/templateflow"
-RUN uv pip install --system templateflow
+# Match the version in pixi.lock, since the main environment reads these templates
+RUN uv pip install --system templateflow==25.1.2
 COPY scripts/fetch_templates.py fetch_templates.py
 RUN python fetch_templates.py
 
@@ -262,6 +263,9 @@ RUN cat /shell-hook.sh >> $HOME/.bashrc
 ENV PATH="/app/.pixi/envs/default/bin:$PATH" \
     CPATH="/app/.pixi/envs/default/include:$CPATH" \
     LD_LIBRARY_PATH="/app/.pixi/envs/default/lib:$LD_LIBRARY_PATH"
+
+# Connectome Workbench, for surface and CIFTI outputs; fail the build if it does not run
+RUN wb_command -version
 
 # Templates that (nearly) every run uses; see scripts/fetch_templates.py
 COPY --link --from=templates /templateflow /home/fmripost_phase/.cache/templateflow

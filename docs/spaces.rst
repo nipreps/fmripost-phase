@@ -5,8 +5,9 @@
 .. note::
    By default (without ``--output-spaces``), *fMRIPost-Phase* writes its derivatives
    only in the BOLD reference space (``func``).
-   Surface spaces (e.g., ``fsnative``, ``fsaverage``) and CIFTI outputs
-   (``--cifti-output``) are not supported.
+   Surface spaces (e.g., ``fsnative``, ``fsaverage5``, ``fsLR:den-32k``) and CIFTI
+   outputs (``--cifti-output``) are sampled from the derivatives in the anatomical
+   reference, except the phase change (``desc-deltaPhase``), which wraps.
 
 Defining standard and nonstandard spaces where data will be resampled
 =====================================================================
