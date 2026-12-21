@@ -882,3 +882,21 @@ def test_aseg_transforms():
     assert _aseg_transforms(no_chain, run_inputs) is None
     assert _aseg_transforms(func, SimpleNamespace(anat={}, coreg_chain=('a.txt',))) is None
     assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None
+
+
+@pytest.mark.parametrize('ignore', [[], ['goodvoxels']])
+def test_ignore_goodvoxels(phase_config, monkeypatch, ignore):
+    """--ignore goodvoxels reaches the plan of the output spaces."""
+    from fmripost.utils import planning
+
+    plan_run = planning.plan_run
+    ignored = []
+
+    def _plan_run(*args, **kwargs):
+        ignored.append(kwargs.get('ignore_goodvoxels', False))
+        return plan_run(*args, **kwargs)
+
+    monkeypatch.setattr(planning, 'plan_run', _plan_run)
+    monkeypatch.setattr(config.workflow, 'ignore', ignore)
+    init_single_run_wf(_bold_file())
+    assert ignored == [bool(ignore)]
