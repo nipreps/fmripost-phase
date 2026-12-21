@@ -621,7 +621,8 @@ class workflow(_Config):
     """Write out unwrapped phase data (``--unwrap``, not implemented yet)."""
     ignore = []
     """Ignore selected aspects of the input dataset: ``slicetiming`` or
-    ``fmap-jacobian`` (do not apply them, whatever fMRIPrep's records say)."""
+    ``fmap-jacobian`` (do not apply them, whatever fMRIPrep's records say), or
+    ``goodvoxels`` (sample onto surfaces without the good-voxels mask fMRIPrep wrote)."""
     cifti_output = None
     """CIFTI outputs at ``'91k'`` or ``'170k'`` grayordinates."""
     dummy_scans = None
