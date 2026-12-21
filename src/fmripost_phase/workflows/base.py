@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from fmripost.workflows.runs import estimate_datasink_mem_gb, output_shape
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 from packaging.version import Version
@@ -247,7 +248,7 @@ It is released under the
             datatype='figures',
         ),
         name='ds_report_summary',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([(summary, ds_report_summary, [('out_report', 'in_file')])])
 
@@ -259,7 +260,7 @@ It is released under the
             datatype='figures',
         ),
         name='ds_report_about',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([(about, ds_report_about, [('out_report', 'in_file')])])
 
@@ -458,27 +459,6 @@ class EchoInputs:
         # The run's boilerplate describes the resampling once
         resample_wf.__desc__ = ''
         return resample_wf
-
-
-def estimate_datasink_mem_gb(target_shape, n_volumes):
-    """Estimate the memory, in GB, of writing out a series in one space.
-
-    A datasink that corrects a NIfTI header reads the whole series, in its own type
-    (float32, for every derivative of fMRIPost-Phase), on top of what Python and its
-    imports take. Without an estimate, *Nipype* assumes 0.2 GB, and runs as many
-    datasinks at once as there are processors.
-
-    Examples
-    --------
-    >>> round(estimate_datasink_mem_gb((110, 110, 72), 243), 2)
-    0.99
-    >>> round(estimate_datasink_mem_gb((91, 109, 91), 1), 2)
-    0.2
-
-    """
-    import numpy as np
-
-    return 0.2 + 4 * n_volumes * int(np.prod(target_shape[:3])) / 1024**3
 
 
 def collect_echo_inputs(bold_file):
@@ -1201,8 +1181,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             extension='.tsv',
         ),
         name='ds_confounds',
-        run_without_submitting=True,
-        mem_gb=config.DEFAULT_MEMORY_MIN_GB,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([
         (bold_confounds_wf, ds_confounds, [
@@ -1538,6 +1517,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                             **derivative_metadata['fQSM'],
                         ),
                         name=f'ds_EPIQSM_{slug}',
+                        mem_gb=estimate_datasink_mem_gb(),
                     )
                     workflow.connect([
                         (qsm_mean, ds_epi_qsm, [
@@ -1581,7 +1561,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                             dismiss_entities=['echo'],
                         ),
                         name='ds_report_epi_qsm',
-                        run_without_submitting=True,
+                        mem_gb=estimate_datasink_mem_gb(),
                     )
                     workflow.connect([
                         (qsm_mean, epi_qsm_plot, [
@@ -1604,8 +1584,10 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                 ),
                 name=f'ds_{derivative}_{slug}',
                 mem_gb=estimate_datasink_mem_gb(
-                    target_shape(_target_grid(space_plan), run_inputs.boldrefs['run']),
-                    bold_shape[3],
+                    (
+                        *target_shape(_target_grid(space_plan), run_inputs.boldrefs['run'])[:3],
+                        bold_shape[3],
+                    )
                 ),
             )
             workflow.connect([(source[0], ds_deriv, [(source[1], 'in_file')])])
@@ -1627,6 +1609,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                         **space_plan.entities,
                     ),
                     name=f'ds_deltaPhaseWrap_{slug}',
+                    mem_gb=estimate_datasink_mem_gb(),
                 )
                 workflow.connect([(delta_node, ds_wrap, [('wrap_fraction', 'in_file')])])
 
@@ -1680,6 +1663,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                 name=f'{derivative}_{space_slug(space_plan)}',
                 omp_nthreads=omp_nthreads,
                 mem_gb=mem_gb['resampled'],
+                n_volumes=1 if is_map else bold_shape[3],
             )
 
     # The run is described once, in the workflow of its first echo: the other echoes are
@@ -2001,6 +1985,7 @@ def _init_surface_output(
     name,
     omp_nthreads=1,
     mem_gb=1.0,
+    n_volumes=1,
 ):
     """Sample a derivative onto one surface or CIFTI output space, and write it.
 
@@ -2030,6 +2015,8 @@ def _init_surface_output(
         Sidecar metadata of a CIFTI output, which the CIFTI metadata are added to.
     name : :obj:`str`
         The derivative and space, to name the nodes.
+    n_volumes : :obj:`int`
+        The number of volumes, to estimate the memory that writing the output needs.
 
     Returns
     -------
@@ -2067,7 +2054,7 @@ def _init_surface_output(
         ds_surface = pe.Node(
             DerivativesDataSink(hemi=['L', 'R'], **space_plan.entities, **sink_kwargs),
             name=f'ds_{name}',
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(output_shape(space_plan, run_inputs, n_volumes)),
         )
         workflow.connect([(out_node, ds_surface, [(out_field, 'in_file')])])
         return ds_surface
@@ -2093,7 +2080,7 @@ def _init_surface_output(
     ds_cifti = pe.Node(
         DerivativesDataSink(**space_plan.entities, **sink_kwargs),
         name=f'ds_{name}',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     anat_node, anat_field = sources[anat_key]
     std_node, std_field = sources[volume_key]

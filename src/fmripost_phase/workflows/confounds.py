@@ -66,13 +66,13 @@ def init_bold_confs_wf(
     XXX: What about tissue time series from the jolt and/or jump files?
     """
     from fmripost.interfaces.confounds import FilterDropped
+    from fmripost.workflows.runs import estimate_datasink_mem_gb
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.images import SignalExtraction
     from niworkflows.interfaces.utility import TSV2JSON
 
-    from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
     from fmripost_phase.interfaces.confounds import GatherConfounds
     from fmripost_phase.interfaces.highcor import MAX_COMPONENTS, VARIANCE, HighCor
@@ -210,8 +210,7 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
     ds_report_bold_rois = pe.Node(
         DerivativesDataSink(desc='rois', datatype='figures'),
         name='ds_report_bold_rois',
-        run_without_submitting=True,
-        mem_gb=DEFAULT_MEMORY_MIN_GB,
+        mem_gb=estimate_datasink_mem_gb(),
     )
 
     # Generate reportlet (variance explained by the HighCor components)
@@ -222,8 +221,7 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
             datatype='figures',
         ),
         name='ds_report_highcor',
-        run_without_submitting=True,
-        mem_gb=DEFAULT_MEMORY_MIN_GB,
+        mem_gb=estimate_datasink_mem_gb(),
     )
 
     workflow.connect([
@@ -277,14 +275,12 @@ variation [the standard deviation in a 6 s window, @rv] were added to the confou
                 extension='.tsv.gz',
             ),
             name='ds_physio',
-            run_without_submitting=True,
-            mem_gb=DEFAULT_MEMORY_MIN_GB,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         ds_report_respiration = pe.Node(
             DerivativesDataSink(desc='respiration', datatype='figures'),
             name='ds_report_respiration',
-            run_without_submitting=True,
-            mem_gb=DEFAULT_MEMORY_MIN_GB,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         workflow.connect([
             (inputnode, phase_resp, [
@@ -364,13 +360,13 @@ def init_carpetplot_wf(
         Path of the generated SVG file
     """
     from fmripost.interfaces.confounds import FMRISummary
+    from fmripost.workflows.runs import estimate_datasink_mem_gb
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from templateflow.api import get as get_template
 
-    from fmripost_phase.config import DEFAULT_MEMORY_MIN_GB
     from fmripost_phase.interfaces.bids import DerivativesDataSink
 
     inputnode = pe.Node(
@@ -414,8 +410,7 @@ def init_carpetplot_wf(
             dismiss_entities=('echo', 'den', 'res') if per_run else ('den', 'res'),
         ),
         name='ds_report_bold_conf',
-        run_without_submitting=True,
-        mem_gb=DEFAULT_MEMORY_MIN_GB,
+        mem_gb=estimate_datasink_mem_gb(),
     )
 
     parcels = pe.Node(niu.Function(function=_carpet_parcellation), name='parcels')
