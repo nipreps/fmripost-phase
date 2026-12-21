@@ -248,6 +248,36 @@ def test_init_echo_postproc_wf_datasink_memory(phase_config):
         assert run_wf.get_node(f'ds_jolt_{slug}')._mem_gb is not None, slug
 
 
+def test_init_echo_postproc_wf_delta_phase_memory(phase_config):
+    """The phase-change steps reserve memory for the series on their own grid."""
+    from fmripost_phase.interfaces.complex import estimate_complex_mem_gb
+
+    phase_config.workflow.delta_phase = True
+    run_wf = _echo_wf(_bold_file())
+    raw_shape = nb.load(_bold_file()).shape
+    assert run_wf.get_node('delta_phase_boldref').mem_gb == pytest.approx(
+        estimate_complex_mem_gb(raw_shape)
+    )
+    # The mock series has 10 volumes
+    mni_gb = estimate_complex_mem_gb((91, 109, 91, 10))
+    for name in ('to_polar_MNI152NLin6Asym_res_2', 'delta_phase_MNI152NLin6Asym_res_2'):
+        assert run_wf.get_node(name).mem_gb == pytest.approx(mni_gb), name
+
+
+def test_estimate_complex_mem_gb():
+    """The estimate covers the measured peaks, and is not far above them."""
+    from fmripost_phase.interfaces.complex import estimate_complex_mem_gb
+
+    # Peaks measured on 243-volume series: CartesianToPolar, then DeltaPhase
+    for shape, peaks in (
+        ((110, 110, 72, 243), (4.97, 4.16)),
+        ((74, 91, 73, 243), (2.90, 2.44)),
+        ((91, 109, 91, 243), (5.14, 4.30)),
+    ):
+        estimate = estimate_complex_mem_gb(shape)
+        assert max(peaks) < estimate < 1.3 * max(peaks), shape
+
+
 def test_init_echo_postproc_wf_delta_phase(phase_config):
     """The phase change is computed in each space from complex data resampled there."""
     phase_config.workflow.delta_phase = True
