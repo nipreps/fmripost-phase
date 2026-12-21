@@ -394,6 +394,7 @@ def init_single_run_wf(bold_file, selected=None):
         has_raw_bold=True,
         combine_echoes=False,
         force_resample=True,
+        ignore_goodvoxels='goodvoxels' in (config.workflow.ignore or ()),
         cifti_density=cifti_density,
     )
     processing = plan.processing
