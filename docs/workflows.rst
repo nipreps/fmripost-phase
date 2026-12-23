@@ -34,6 +34,8 @@ data for the BOLD runs.
 Each echo of a multi-echo run is postprocessed on its own, except that the phase of all
 echoes is unwrapped together (see :ref:`workflows_unwrap`), and the susceptibility maps
 combine the echoes (see :ref:`workflows_qsm`).
+With ``--echo-idx``, only the selected echo is processed, without the others: its phase is
+unwrapped as a single-echo run's, and its susceptibility maps are reconstructed from it alone.
 
 .. _workflows_phase_units:
 

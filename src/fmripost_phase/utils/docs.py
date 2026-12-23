@@ -143,7 +143,9 @@ def mock_config():
     config.execution.bids_dir = bids_dir
     config.execution.derivatives = {'fmriprep': deriv_dir}
     config.execution.bids_filters = None
+    config.execution.session_label = None
     config.execution.task_id = None
+    config.execution.echo_idx = None
     config.execution.output_dir = output_dir
     config.execution.work_dir = work_dir
     config.execution.log_dir = log_dir

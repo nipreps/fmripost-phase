@@ -40,6 +40,20 @@ Command-Line Arguments
    :nodefault:
    :nodefaultconst:
 
+Selecting sessions and echoes
+-----------------------------
+
+By default, every BOLD run of the selected participants is processed.
+``--session-label`` restricts them to one or more sessions, as ``--task-id`` does to a task::
+
+    $ fmripost_phase /data/bids /data/out participant \
+        --derivatives fmriprep=/data/fmriprep --session-label pre post
+
+To process one echo of multi-echo runs without the others, select it with ``--echo-idx``
+(e.g., ``--echo-idx 2``). Runs without that echo are left out, and every output keeps the
+``echo`` entity.
+
+
 .. _prev_derivs:
 
 Reusing precomputed derivatives

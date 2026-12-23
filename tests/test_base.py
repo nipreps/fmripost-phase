@@ -1193,3 +1193,31 @@ def test_ignore_goodvoxels(phase_config, monkeypatch, ignore):
     monkeypatch.setattr(config.workflow, 'ignore', ignore)
     _run_wf(_bold_file())
     assert ignored == [bool(ignore)]
+
+
+def test_init_run_wf_echo_idx(phase_config, tmp_path, monkeypatch):
+    """With --echo-idx, only that echo is processed, and it names every output."""
+    func_dir = _write_multi_echo_raw(tmp_path / 'raw')
+    for sidecar in func_dir.glob('*.json'):
+        metadata = {**json.loads(sidecar.read_text()), 'MagneticFieldStrength': 3}
+        sidecar.write_text(json.dumps(metadata))
+
+    phase_config.execution.bids_dir = tmp_path / 'raw'
+    _reset_layout()
+    monkeypatch.setattr(phase_config.execution, 'echo_idx', 2)
+    phase_config.workflow.fqsm = True
+    phase_config.workflow.epi_qsm = True
+    phase_config.workflow.dummy_scans = 2
+
+    magnitude = str(func_dir / 'sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
+    assert collect_bold_files('01') == [magnitude]
+    run_wf = _echo_wf(magnitude, [magnitude])
+    qsm_series = run_wf.get_node('qsm_series')
+    assert qsm_series.inputs.magnitude == [magnitude]
+    assert qsm_series.inputs.echo_times == [0.03]
+    sinks = [name for name in run_wf.list_node_names() if name.split('.')[-1].startswith('ds_')]
+    assert 'ds_report_epi_qsm' in sinks
+    for name in sinks:
+        sink = run_wf.get_node(name)
+        assert '_echo-2_' in str(sink.inputs.source_file)
+        assert 'echo' not in (sink.inputs.dismiss_entities or ())
