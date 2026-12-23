@@ -186,7 +186,8 @@ With ``--fqsm``, a quantitative susceptibility map is reconstructed from every v
       <source_entities>[_space-<label>]_Chimap.json
 
 The echoes of a multi-echo run are combined, so these outputs have neither an ``echo``
-nor a ``part`` entity. The fQSM series is 4D (``Chimap`` is otherwise a 3D map),
+nor a ``part`` entity, unless one echo is processed on its own (``--echo-idx``), whose
+maps keep its ``echo`` entity. The fQSM series is 4D (``Chimap`` is otherwise a 3D map),
 and keeps the non-steady-state volumes, as the other outputs do.
 EPI-QSM averages the steady-state volumes, in each voxel over the volumes whose mask
 (resampled with the series) contains it, and is zero in voxels within fewer than half of

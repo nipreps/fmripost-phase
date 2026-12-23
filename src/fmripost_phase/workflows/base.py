@@ -203,9 +203,13 @@ It is released under the
     # Make sure we always go through these two checks
     if not bold_files:
         task_id = config.execution.task_id
+        sessions = config.execution.session_label
+        echo_idx = config.execution.echo_idx
         raise RuntimeError(
-            f'No BOLD images found for participant {subject_id} and '
-            f'task {task_id if task_id else "<all>"}. '
+            f'No BOLD images found for participant {subject_id}, '
+            f'session {", ".join(sessions) if sessions else "<all>"}, '
+            f'task {task_id if task_id else "<all>"} and '
+            f'echo {"<all>" if echo_idx is None else echo_idx}. '
             'All workflows require BOLD images. '
             f'Please check your BIDS filters: {config.execution.bids_filters}.'
         )
@@ -503,6 +507,7 @@ def collect_echo_inputs(bold_file):
         references=output_spaces,
         cifti_density=cifti_density,
         filters=config.execution.bids_filters,
+        echo_idx=config.execution.echo_idx,
         # FreeSurfer's segmentation, for the EPI-QSM reportlet
         anat_extra=True,
     )
@@ -954,7 +959,9 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     workflow.__desc__ = ''
 
     # Susceptibility maps combine the echoes of a run, so they are reconstructed once,
-    # in the workflow of the run's first echo, from every echo's raw data
+    # in the workflow of the run's first echo, from every echo's raw data. Those of an
+    # echo processed on its own (--echo-idx) come from it only, and are named with it.
+    combined = config.execution.echo_idx is None
     builds_qsm = first and (config.workflow.fqsm or config.workflow.epi_qsm)
     qsm = _qsm_inputs(bold_file, bold_metadata) if builds_qsm else None
 
@@ -1236,7 +1243,10 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         'phaseNoise': {'part': 'phase', 'suffix': 'bold'},
         'deltaPhase': {'part': 'phase', 'suffix': 'bold'},
         # The echoes are combined, and susceptibility is neither magnitude nor phase
-        'fQSM': {'suffix': 'Chimap', 'dismiss_entities': ['echo', 'part']},
+        'fQSM': {
+            'suffix': 'Chimap',
+            'dismiss_entities': ['echo', 'part'] if combined else ['part'],
+        },
     }
     derivatives = [*native_derivatives, *boldref_derivatives]
     # The susceptibility series is computed for EPI-QSM, but only written with --fqsm
@@ -1399,7 +1409,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                 metadata=bold_metadata,
                 name=f'{derivative}_carpet_wf',
                 # fQSM combines every echo of the run; the other derivatives are per echo
-                per_run=derivative == 'fQSM',
+                per_run=derivative == 'fQSM' and combined,
             )
             deriv_carpetplot_wf.inputs.inputnode.desc = f'{derivative}Carpetplot'
             deriv_carpetplot_wf.inputs.inputnode.dummy_scans = skip_vols
@@ -1568,7 +1578,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                         DerivativesDataSink(
                             desc='EPIQSM',
                             datatype='figures',
-                            dismiss_entities=['echo'],
+                            dismiss_entities=['echo'] if combined else [],
                         ),
                         name='ds_report_epi_qsm',
                         mem_gb=estimate_datasink_mem_gb(),
@@ -1740,6 +1750,8 @@ def _run_echoes_selected(bold_file, selected=None):
 def _qsm_inputs(bold_file, metadata):
     """The raw data and metadata of every echo of ``bold_file``'s run, for QSM.
 
+    With ``--echo-idx``, only the selected echo's (``bold_file``) are returned.
+
     Returns
     -------
     :obj:`dict`
@@ -1766,7 +1778,7 @@ def _qsm_inputs(bold_file, metadata):
         )
 
     magnitude = sorted(
-        run_echoes(bold_file),
+        run_echoes(bold_file) if config.execution.echo_idx is None else [str(bold_file)],
         key=lambda path: layout.get_metadata(path).get('EchoTime', 0),
     )
     echo_times = [layout.get_metadata(path).get('EchoTime') for path in magnitude]
