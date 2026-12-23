@@ -307,7 +307,9 @@ class _Config:
                     v = str(v)
 
             if isinstance(v, SpatialReferences):
-                v = ' '.join(str(s) for s in v.references) or None
+                # Empty references are kept as '', so an empty --output-spaces
+                # (no outputs) survives a reload instead of becoming the default
+                v = ' '.join(str(s) for s in v.references)
 
             if isinstance(v, Reference):
                 v = str(v) or None
