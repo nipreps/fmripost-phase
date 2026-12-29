@@ -138,10 +138,6 @@ The later echoes are then corrected against the fit over echo time again.
 This needs the ``EchoTime`` of every echo, and the workflow stops with an error if one is
 missing.
 If only some echoes of a run are selected, only those are unwrapped together.
-warpkit stretches the range of the first volume's phase onto [-π, π], so it expects phase
-that covers the full range, as the noise outside the head normally does.
-fMRIPost-Phase logs a warning if it does not (for example, because the phase was masked),
-as the unwrapped phase may then be scaled incorrectly.
 
 **Single-echo runs** are unwrapped in space with ROMEO, volume by volume,
 guided by the magnitude data.
