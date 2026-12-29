@@ -100,39 +100,3 @@ def temporal_unwrap(unwrapped, mask, threshold=0.98):
         corrected[:, volumes] += (2 * np.pi * n_wraps).astype(np.float32)
 
     return corrected.reshape(data.shape)
-
-
-def narrow_phase_ranges(phase_files, min_fraction=0.99):
-    """Find phase series whose first volume does not span the full 2*pi range.
-
-    *warpkit*'s ``wk-unwrap-phase`` does not take the phase as given: it maps the
-    range between the minimum and the maximum of the first volume (the most common
-    of those across echoes) linearly onto [-pi, pi]. The phase of the noise outside
-    the head normally covers the whole circle, so the mapping is close to identity,
-    but a series that was masked or cropped before it would be stretched, and its
-    unwrapped phase scaled and shifted with it.
-
-    Parameters
-    ----------
-    phase_files : list of str
-        Paths to the phase series, in radians.
-    min_fraction : float
-        The smallest fraction of 2*pi that the first volume's range may cover.
-
-    Returns
-    -------
-    list of tuple
-        ``(path, phase_range)`` for each series whose first volume covers less than
-        ``min_fraction`` of 2*pi, in the order given.
-    """
-    import nibabel as nb
-
-    narrow = []
-    for phase_file in phase_files:
-        img = nb.load(phase_file)
-        first = np.asanyarray(img.dataobj[..., 0]) if img.ndim == 4 else img.get_fdata()
-        phase_range = float(np.nanmax(first) - np.nanmin(first))
-        if phase_range < min_fraction * 2 * np.pi:
-            narrow.append((phase_file, phase_range))
-
-    return narrow

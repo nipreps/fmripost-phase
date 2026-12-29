@@ -803,8 +803,15 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
         # Volume by volume: MCPC-3D-S, then ROMEO jointly over the echoes, then the
         # temporal consistency of each volume with the volumes it correlates with.
         # warpkit holds every echo's phase and magnitude, and the unwrapped phase.
+        # The phase is in radians (CartesianToPolar), so warpkit must not rescale its
+        # range, which is less than 2*pi if, for example, the data were masked.
         unwrap = pe.Node(
-            WarpkitUnwrap(noise_frames=0, debug=False, n_cpus=omp_nthreads),
+            WarpkitUnwrap(
+                noise_frames=0,
+                debug=False,
+                phase_in_radians=True,
+                n_cpus=omp_nthreads,
+            ),
             name='unwrap_phase_boldref',
             n_procs=omp_nthreads,
             mem_gb=filesize * n_echoes * 4,

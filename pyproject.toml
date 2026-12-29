@@ -49,8 +49,9 @@ dependencies = [
   "smriprep >= 0.21.0",
   "templateflow >= 25.0",
   "toml >= 0.10",
-  # MEDIC field maps and multi-echo phase unwrapping (wk-medic, wk-unwrap-phase)
-  "warpkit >= 1.5.0",
+  # MEDIC field maps and multi-echo phase unwrapping (wk-medic, wk-unwrap-phase);
+  # 2.1 added --phase-in-radians, and 2.2 fixed unwrapping with a blank background
+  "warpkit >= 2.2.0",
 ]
 dynamic = ["version"]
 
@@ -161,7 +162,7 @@ pandas = ">=2.3"
 pyyaml = ">=6.0.2"
 scipy = ">=1.15"
 # Indirect dependencies, but built against numpy (SPEC 0 floors);
-# h5py is required by nitransforms, scikit-image by warpkit
+# h5py is required by nitransforms, scikit-image by sdcflows
 h5py = "*"
 scikit-image = ">=0.25"
 scikit-learn = ">=1.6"

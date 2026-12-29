@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from fmripost_phase.interfaces.unwrap import TemporalUnwrap
-from fmripost_phase.utils.unwrap import narrow_phase_ranges, temporal_unwrap
+from fmripost_phase.utils.unwrap import temporal_unwrap
 
 
 def _phase_series(n_volumes=20, shape=(8, 8, 4), seed=0):
@@ -104,32 +104,17 @@ def test_temporal_unwrap_interface_grid(tmp_path):
         TemporalUnwrap(in_file=str(in_file), mask_file=str(mask_file)).run(cwd=str(tmp_path))
 
 
-def test_narrow_phase_ranges(tmp_path):
-    """Phase series whose first volume does not span 2*pi are reported, in order."""
-    rng = np.random.default_rng(0)
-    full = rng.uniform(-np.pi, np.pi, size=(10, 10, 10, 3)).astype(np.float32)
-    # Only the first volume counts, as in warpkit
-    narrow = full.copy()
-    narrow[..., 0] /= 2
-    later = full.copy()
-    later[..., 1:] /= 2
-    paths = []
-    for name, data in (('full', full), ('narrow', narrow), ('later', later)):
-        paths.append(str(tmp_path / f'{name}.nii'))
-        nb.Nifti1Image(data, np.eye(4)).to_filename(paths[-1])
-
-    result = narrow_phase_ranges(paths)
-    assert [path for path, _ in result] == [paths[1]]
-    assert result[0][1] == pytest.approx(np.pi, abs=0.01)
-    assert narrow_phase_ranges(paths, min_fraction=0.4) == []
-
-
 @pytest.mark.skipif(
     shutil.which('wk-unwrap-phase') is None,
     reason='warpkit (wk-unwrap-phase) is not installed',
 )
-def test_init_unwrap_wf_multi_echo_runs_warpkit(tmp_path, monkeypatch):
-    """The multi-echo unwrapping stage runs warpkit and returns each echo unwrapped."""
+@pytest.mark.parametrize('masked', [False, True])
+def test_init_unwrap_wf_multi_echo_runs_warpkit(tmp_path, monkeypatch, masked):
+    """The multi-echo unwrapping stage runs warpkit and returns each echo unwrapped.
+
+    With masked data and a weak field, the phase spans less than 2*pi, and must not be
+    stretched to that range.
+    """
     from types import SimpleNamespace
 
     from fmripost_phase import config
@@ -144,15 +129,22 @@ def test_init_unwrap_wf_multi_echo_runs_warpkit(tmp_path, monkeypatch):
     head = x**2 + y**2 + (z / 0.8) ** 2 < 0.7
     # A smooth field (Hz) that wraps the phase several times by the last echo
     field = 40 * x + 25 * y**2 - 15 * z
+    if masked:
+        # Within +/-4 Hz, so the phase does not wrap in any echo
+        field = 4 * x
+
     rng = np.random.default_rng(0)
 
     echoes, magnitude_files, phase_files, true_phases = [], [], [], []
     for i_echo, te in enumerate(echo_times, start=1):
         true_phase = 2 * np.pi * field * te
-        magnitude = np.where(head, 1000.0 * np.exp(-te / 0.05), 20.0)
+        magnitude = np.where(head, 1000.0 * np.exp(-te / 0.05), 0.0 if masked else 20.0)
         magnitude = np.repeat(magnitude[..., np.newaxis], n_volumes, axis=-1)
         # Noise outside the head covers the whole circle, as in real data
         noise = rng.uniform(-np.pi, np.pi, size=(*shape, n_volumes))
+        if masked:
+            noise[:] = 0
+
         phase = np.where(head[..., np.newaxis], true_phase[..., np.newaxis], noise)
         phase = np.angle(np.exp(1j * phase))
         for kind, data, files in (
