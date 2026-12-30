@@ -457,6 +457,7 @@ class EchoInputs:
                 target_shape(target, self.run_inputs.boldrefs['run']),
                 fieldmap=bool(self.run_inputs.fmap_id),
                 jacobian=jacobian,
+                dynamic_fmap=self.run_inputs.dynamic_fmap,
             ),
             name=name,
         )
@@ -927,7 +928,6 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     computed in the BOLD reference space (phase regression) are resampled from there,
     with fMRIPrep's coregistration and normalization transforms.
     """
-    from bids.utils import listify
     from fmripost.interfaces.nipost import estimate_resample_mem_gb
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
@@ -1117,6 +1117,13 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         workflow.connect([(inputnode, calc_laplacian, [('phase', 'in_file')])])
 
     if qsm:
+        if run_inputs.dynamic_fmap:
+            raise ValueError(
+                f'Susceptibility maps (--fqsm, --epi-qsm) of {Path(bold_file).name} '
+                f'are not supported: fMRIPrep corrected it with dynamic fieldmap '
+                f'{run_inputs.fmap_id} (MEDIC).'
+            )
+
         # fMRIPrep's brain mask, brought onto the raw grid (with its distortions, if
         # fMRIPrep corrected them with a fieldmap) and eroded by one voxel
         qsm_mask = pe.Node(
@@ -1377,10 +1384,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
 
     def _space_sidecar(description, sources, space_plan):
         """A sidecar with the raw ``sources`` and the transforms to one space."""
-        sources = [*sources, run_inputs.hmc]
-        if run_inputs.fmap_id:
-            sources += [run_inputs.run2fmap, *listify(run_inputs.fieldmap['coeffs'])]
-
+        sources = [*sources, run_inputs.hmc, *run_inputs.fmap_files]
         if space_plan.kind != 'func':
             sources += [*run_inputs.coreg_chain, *space_plan.anat_chain[0]]
 

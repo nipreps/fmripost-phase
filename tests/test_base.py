@@ -823,6 +823,32 @@ def test_init_echo_postproc_wf_fieldmap(phase_config, force, ignore, jacobian):
     assert ('Jacobian modulation' in run_wf.__desc__) is jacobian
 
 
+def test_init_echo_postproc_wf_dynamic_fieldmap(phase_config):
+    """A dynamic fieldmap (MEDIC), cited by the BOLD reference, corrects every space."""
+    deriv_dir = config.execution.derivatives['fmriprep']
+    _write_fieldmap(deriv_dir, coeffs=False)
+    func_dir = deriv_dir / 'sub-01' / 'func'
+    (func_dir / 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt').unlink()
+    name = 'sub-01_fmapid-auto00000_desc-preproc_fieldmap.nii.gz'
+    (boldref,) = func_dir.glob('*_desc-coreg_boldref.nii.gz')
+    boldref.with_name(boldref.name.replace('.nii.gz', '.json')).write_text(
+        json.dumps({'Sources': [f'bids:anat:sub-01/fmap/{name}']}),
+    )
+    phase_config.workflow.ignore = ['fmap-jacobian']
+    whole_run_wf = _run_wf(_bold_file())
+    run_wf = _post(whole_run_wf, _bold_file())
+    for wf, node in (
+        (whole_run_wf.get_node('to_boldref_wf'), 'real_boldref_echo1_wf'),
+        (run_wf, 'jolt_MNI152NLin6Asym_res_2_wf'),
+    ):
+        assert _resample(wf, node).inputs.dynamic_fmap.endswith(name), node
+
+    phase_config.workflow.fqsm = True
+    _set_metadata(MagneticFieldStrength=3, SliceEncodingDirection='k')
+    with pytest.raises(ValueError, match='not supported.*dynamic fieldmap auto00000'):
+        _echo_wf(_bold_file())
+
+
 def test_init_echo_postproc_wf_fieldmap_jacobian_unknown(phase_config):
     """Without fMRIPrep's records or raw fieldmaps, the Jacobian must be set by the user."""
     _write_fieldmap(config.execution.derivatives['fmriprep'])
