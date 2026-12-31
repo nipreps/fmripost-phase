@@ -74,6 +74,7 @@ def phase_config(monkeypatch):
             'delta_phase',
             'fqsm',
             'epi_qsm',
+            'vein_mask',
             'qsm_one_pass',
             'fd_thresh',
             'respiration',
@@ -219,7 +220,7 @@ def test_init_echo_postproc_wf_resampling(phase_config):
     assert anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
 
     # Derivatives of the BOLD reference space are resampled from there, without head motion
-    warp = _resample(run_wf, 'phaseDenoised_MNI152NLin6Asym_res_2_wf')
+    warp = _resample(run_wf, 'microvascular_MNI152NLin6Asym_res_2_wf')
     coreg_xfm, anat2std_xfm = warp.inputs.transforms
     assert coreg_xfm.endswith('_desc-coreg_xfm.txt')
     assert anat2std_xfm.endswith('_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
@@ -232,7 +233,7 @@ def test_init_echo_postproc_wf_resampling(phase_config):
     assert any('part-phase_bold' in source for source in sources)
     assert not any('part-mag_bold' in source for source in sources)
     assert any('to-MNI152NLin6Asym' in source for source in sources)
-    sources = run_wf.get_node('ds_phaseDenoised_func').inputs.meta_dict['Sources']
+    sources = run_wf.get_node('ds_microvascular_func').inputs.meta_dict['Sources']
     assert any('part-mag_bold' in source for source in sources)
     assert not any('coreg_xfm' in source for source in sources)
 
@@ -457,6 +458,72 @@ def test_init_echo_postproc_wf_epi_qsm_only(phase_config):
     }
     assert run_wf.get_node('fQSM_carpet_wf') is None
     assert 'karsa2020' not in run_wf.__desc__
+
+
+def test_init_echo_postproc_wf_vein_mask(phase_config):
+    """With --vein-mask alone, veins are found in EPI-QSM maps that are not written."""
+    phase_config.workflow.vein_mask = True
+    phase_config.workflow.fd_thresh = 0.5
+    _set_metadata(MagneticFieldStrength=3)
+    run_wf = _echo_wf(_bold_file())
+    names = run_wf.list_node_names()
+
+    assert not [name for name in names if name.startswith(('ds_fQSM', 'ds_EPIQSM'))]
+    asegs = {
+        'func': 'resample_aseg',
+        'T1w': 'resample_aseg_T1w',
+        'MNI152NLin6Asym_res_2': 'resample_aseg_MNI152NLin6Asym_res_2',
+    }
+    for slug, aseg in asegs.items():
+        assert run_wf.get_node(f'qsm_mean_{slug}').inputs.fd_thresh == 0.5
+        assert _inputs_from(run_wf, f'find_veins_{slug}') == {
+            'in_file': (f'qsm_mean_{slug}', 'out_file'),
+            'average_metadata': (f'qsm_mean_{slug}', 'out_meta'),
+            'segmentation': (aseg, 'output_image'),
+        }
+        ds_veins = run_wf.get_node(f'ds_veinmask_{slug}')
+        assert _inputs_from(run_wf, ds_veins.name) == {
+            'in_file': (f'find_veins_{slug}', 'out_file'),
+            'meta_dict': (f'find_veins_{slug}', 'out_meta'),
+        }
+        assert ds_veins.inputs.desc == 'veinmask'
+        assert ds_veins.inputs.suffix == 'mask'
+        assert set(ds_veins.inputs.dismiss_entities) == {'echo', 'part'}
+        meta = run_wf.get_node(f'find_veins_{slug}').inputs.metadata
+        assert meta['Type'] == 'ROI'
+        assert 'deep gray matter' in meta['Description']
+        assert 'RepetitionTime' not in meta
+        assert 'Units' not in meta
+        assert any('desc-aseg_dseg' in source for source in meta['Sources'])
+        assert any('part-phase_bold' in source for source in meta['Sources'])
+        # The volumes left out depend on the confounds, and the segmentation is brought to
+        # every space through the coregistration
+        assert sum('desc-confounds_timeseries' in source for source in meta['Sources']) == 1
+        assert sum('desc-coreg_xfm' in source for source in meta['Sources']) == 1
+
+    plot_inputs = _inputs_from(run_wf, 'epi_qsm_plot')
+    assert plot_inputs['vein_mask'] == ('find_veins_func', 'out_file')
+    assert 'Veins were found' in run_wf.__desc__
+
+
+def test_init_echo_postproc_wf_vein_mask_without_aseg(phase_config):
+    """Without FreeSurfer's segmentation, the deep gray matter may be in the vein mask."""
+    phase_config.workflow.vein_mask = True
+    _set_metadata(MagneticFieldStrength=3, SliceEncodingDirection='k')
+    deriv_dir = phase_config.execution.derivatives['fmriprep']
+    (deriv_dir / 'sub-01' / 'anat' / 'sub-01_desc-aseg_dseg.nii.gz').unlink()
+    _reset_layout()
+    run_wf = _echo_wf(_bold_file())
+
+    assert set(_inputs_from(run_wf, 'find_veins_func')) == {'in_file', 'average_metadata'}
+    meta = run_wf.get_node('find_veins_func').inputs.metadata
+    assert 'deep gray matter' not in meta['Description']
+    # Neither the confounds nor the coregistration were used
+    assert not any('confounds' in source or 'coreg_xfm' in source for source in meta['Sources'])
+
+    phase_config.workflow.err_on_warn = True
+    with pytest.raises(RuntimeError, match='may include iron-rich deep gray matter'):
+        _echo_wf(_bold_file())
 
 
 def test_init_echo_postproc_wf_qsm_fieldmap(phase_config):
@@ -818,7 +885,7 @@ def test_init_echo_postproc_wf_fieldmap(phase_config, force, ignore, jacobian):
         assert resample.inputs.jacobian is False, name
 
     # From the BOLD reference space, distortions have already been corrected
-    warp = _resample(run_wf, 'phaseDenoised_T1w_wf')
+    warp = _resample(run_wf, 'microvascular_T1w_wf')
     assert not any('auto00000' in xfm for xfm in warp.inputs.transforms)
 
     assert 'fieldmap auto00000' in run_wf.__desc__
@@ -1131,6 +1198,34 @@ def test_init_echo_postproc_wf_surfaces_internal_anat(phase_config, surface_plan
     assert run_wf.get_node('ds_EPIQSM_fsLR_den_91k') is not None
     # The EPI-QSM reportlet stays in a volume output space
     assert run_wf.get_node('epi_qsm_plot') is not None
+
+
+def test_init_echo_postproc_wf_vein_mask_surfaces(phase_config, surface_plans, monkeypatch):
+    """The vein mask is only written in volumes, and nothing is computed for surfaces."""
+    from dataclasses import replace
+
+    from fmripost_phase.workflows import base
+
+    surface_plans['internal_anat'] = True
+    phase_config.workflow.vein_mask = True
+    _set_metadata(MagneticFieldStrength=3)
+    names = _echo_wf(_bold_file()).list_node_names()
+    assert 'ds_veinmask_func' in names
+    assert not [name for name in names if name.startswith(('ds_veinmask_fs', 'EPIQSM_'))]
+    # The anatomical reference is internal
+    assert not {'fQSM_T1w_wf', 'qsm_mean_T1w', 'find_veins_T1w'} & {
+        name.split('.')[0] for name in names
+    }
+
+    # Without a volume output space, the maps are not reconstructed at all
+    volume_plans = base._volume_plans
+    monkeypatch.setattr(
+        base,
+        '_volume_plans',
+        lambda plan: [replace(space, internal=True) for space in volume_plans(plan)],
+    )
+    names = _echo_wf(_bold_file()).list_node_names()
+    assert 'qsm_series' not in names
 
 
 def test_cifti_sidecar(tmp_path):

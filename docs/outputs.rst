@@ -112,13 +112,17 @@ With ``--regression-method``, the results of the phase regression
 
   sub-<label>/
     func/
-      # The magnitude BOLD series without the phase-related signal
-      <source_entities>_part-mag_desc-phaseDenoised_bold.nii.gz
-      <source_entities>_part-mag_desc-phaseDenoised_bold.json
+      # The magnitude BOLD series without the phase-related signal,
+      # attributed to large veins (macrovascular suppression)
+      <source_entities>[_space-<label>]_part-mag_desc-microvascular_bold.nii.gz
+      <source_entities>[_space-<label>]_part-mag_desc-microvascular_bold.json
       # The phase-related signal that was removed, in the units of the magnitude
       # This can be used as a voxelwise confound with the original magnitude
       <source_entities>_part-phase_desc-phaseNoise_bold.nii.gz
       <source_entities>_part-phase_desc-phaseNoise_bold.json
+
+``desc-microvascular`` names the aim of the correction, not a guarantee: signal of large
+veins can remain, and other signal can be removed (see :ref:`workflows_regression`).
 
 **LayNII phase outputs**.
 LayNII phase outputs are stored in the ``func/`` subfolder::
@@ -223,6 +227,22 @@ region (for example, cerebrospinal fluid) before comparing absolute values acros
 Within a run, fQSM is analyzed like a BOLD series, and a positive BOLD response is
 expected to appear as a negative susceptibility change [Lancione2021]_.
 See :ref:`workflows_qsm` for how the maps are reconstructed.
+
+**Vein mask**.
+With ``--vein-mask``, a mask of the veins, found in the EPI-QSM map, is stored in the
+``func/`` subfolder, with the same entities as the susceptibility maps::
+
+  sub-<label>/
+    func/
+      <source_entities>[_space-<label>]_desc-veinmask_mask.nii.gz
+      <source_entities>[_space-<label>]_desc-veinmask_mask.json
+
+It can be used to leave out or down-weight the voxels with large veins, without changing
+the data as phase regression does.
+The mask is found in the EPI-QSM map of each volume output space, and is not written on
+surfaces or in CIFTI.
+It does not need ``--epi-qsm``, which only controls whether the map is written.
+See :ref:`workflows_veins` for how the veins are found, and the limits of the mask.
 
 **Complex-ICA derivatives**.
 GIFT complex ICA (``--gift-dimensionality``) is not implemented yet,

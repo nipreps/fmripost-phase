@@ -98,8 +98,8 @@ sections:
   - bids: {datatype: figures, desc: laplacianCarpetplot, suffix: bold}
     subtitle: Phase Laplacian
     caption: Carpet plot of the spatial Laplacian of the phase, from LayNii. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
-  - bids: {datatype: figures, desc: phaseDenoisedCarpetplot, suffix: bold}
-    subtitle: Phase-denoised magnitude
+  - bids: {datatype: figures, desc: microvascularCarpetplot, suffix: bold}
+    subtitle: Magnitude after phase regression (macrovascular suppression)
     caption: Carpet plot of the magnitude data after regression of the phase data. Each row is a voxel in BOLD reference space, grouped by tissue (cortical gray matter, deep gray matter, white matter and CSF, and cerebellum), and each column is a volume. The traces above are the head-motion parameters and framewise displacement from fMRIPrep's confounds.
   - bids: {datatype: figures, desc: phaseNoiseCarpetplot, suffix: bold}
     subtitle: Phase-derived noise
@@ -124,8 +124,8 @@ sections:
       with the framewise displacement (blue) and the --fd-thresh threshold (dashed). The
       non-steady-state volumes are shaded and left out, as are the volumes marked with a red
       cross, for head motion. Runs of high scores, as at the start of a run, suggest slow
-      drifts that the trimmed mean only partly removes. This figure is only produced with
-      --epi-qsm.
+      drifts that the trimmed mean only partly removes. With --vein-mask, the vein mask is
+      filled in, in green. This figure is only produced with --epi-qsm or --vein-mask.
 - name: About
   nested: true
   reportlets:

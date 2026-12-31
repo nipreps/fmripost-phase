@@ -728,6 +728,7 @@ def test_qsm_temporal_mean_fd(tmp_path):
     [
         ('fQSM', (4, 4, 4, 3), 'sub-01_task-rest_space-T1w_desc-fQSM_Chimap.nii.gz'),
         (None, (4, 4, 4), 'sub-01_task-rest_space-T1w_Chimap.nii.gz'),
+        ('veinmask', (4, 4, 4), 'sub-01_task-rest_space-T1w_desc-veinmask_mask.nii.gz'),
     ],
 )
 def test_qsm_output_names(tmp_path, desc, shape, expected):
@@ -740,7 +741,7 @@ def test_qsm_output_names(tmp_path, desc, shape, expected):
         base_directory=str(tmp_path / 'out'),
         source_file='sub-01/func/sub-01_task-rest_echo-1_part-mag_bold.nii.gz',
         in_file=str(in_file),
-        suffix='Chimap',
+        suffix='mask' if desc == 'veinmask' else 'Chimap',
         dismiss_entities=['echo', 'part'],
         space='T1w',
         compress=True,
@@ -788,9 +789,119 @@ def test_epi_qsm_plot(tmp_path, with_confounds, with_aseg):
         aseg_file = tmp_path / 'aseg.nii.gz'
         nb.Nifti1Image(aseg, np.diag([2.0, 2.0, 2.0, 1.0])).to_filename(aseg_file)
         inputs['segmentation'] = str(aseg_file)
+        veins_file = tmp_path / 'veins.nii.gz'
+        nb.Nifti1Image((chi > 0.1).astype(np.uint8), np.diag([2.0, 2.0, 2.0, 1.0])).to_filename(
+            veins_file
+        )
+        inputs['vein_mask'] = str(veins_file)
 
     result = EPIQSMPlot(**inputs).run(cwd=tmp_path)
 
     out_report = Path(result.outputs.out_report)
     assert out_report.suffix == '.svg'
     assert out_report.stat().st_size > 1000
+
+
+def _vein_phantom():
+    """A map with noise, a smooth background, a vein along y, and an iron-rich nucleus."""
+    shape = (40, 40, 30)
+    chi = np.random.default_rng(0).normal(0, 0.02, shape)
+    # As strong as the vein, but smooth
+    chi += np.linspace(-0.15, 0.15, shape[0])[:, None, None]
+    vein = np.zeros(shape, dtype=bool)
+    vein[10, 5:35, 15] = True
+    nucleus = np.zeros(shape, dtype=bool)
+    nucleus[26:30, 18:22, 13:17] = True
+    chi[vein | nucleus] += 0.15
+    chi[:3] = 0
+    return chi, vein, nucleus
+
+
+def test_vein_mask():
+    """The vein is found over the smooth background, and the iron-rich nucleus left out."""
+    from fmripost_phase.utils.qsm import vein_mask
+
+    chi, vein, nucleus = _vein_phantom()
+    defined = chi != 0
+    veins = vein_mask(chi, (2, 2, 2), exclude=nucleus)
+    assert veins[vein].mean() > 0.9
+    assert not veins[nucleus].any()
+    assert not veins[~defined].any()
+    assert veins[defined & ~vein].mean() < 0.005
+
+    # The nucleus is as susceptible as a vein
+    assert vein_mask(chi, (2, 2, 2))[nucleus].mean() > 0.5
+    # The scale of the map does not matter, nor values that are not finite
+    np.testing.assert_array_equal(vein_mask(10 * chi, (2, 2, 2), exclude=nucleus), veins)
+    chi[~defined] = np.nan
+    np.testing.assert_array_equal(vein_mask(chi, (2, 2, 2), exclude=nucleus), veins)
+
+
+def test_vein_mask_gradient_at_edges():
+    """A smooth gradient is not a vein, at the edge of the brain nor next to a nucleus."""
+    from fmripost_phase.utils.qsm import vein_mask
+
+    x, y, z = np.meshgrid(*[np.arange(n) for n in (40, 40, 30)], indexing='ij')
+    radius = np.sqrt((x - 19.5) ** 2 + (y - 19.5) ** 2 + (z - 14.5) ** 2)
+    brain = (radius < 13) & (radius > 3)
+    nucleus = np.zeros(brain.shape, dtype=bool)
+    nucleus[24:28, 17:23, 12:17] = True
+    chi = 0.05 * (x - 5) + np.random.default_rng(0).normal(0, 0.02, brain.shape)
+    chi[~brain] = 0
+    veins = vein_mask(chi, (2, 2, 2), exclude=nucleus)
+    # Noise alone exceeds 3 standard deviations in 0.1% of the voxels. Subtracting a
+    # Gaussian average instead of a linear fit gives 0.6%
+    assert veins[brain].mean() < 0.003
+
+
+def test_vein_mask_flat():
+    """One slice does not define a gradient across slices, but veins are still found."""
+    from fmripost_phase.utils.qsm import vein_mask
+
+    chi = np.random.default_rng(0).normal(0.1, 0.02, (30, 30, 1))
+    chi[10, 5:25] += 0.3
+    assert vein_mask(chi, (2, 2, 2))[10, 5:25].mean() > 0.9
+
+
+def test_vein_mask_empty():
+    from fmripost_phase.utils.qsm import vein_mask
+
+    assert not vein_mask(np.zeros((4, 4, 4)), (2, 2, 2)).any()
+
+
+def test_vein_mask_interface(tmp_path):
+    """The interface leaves out the iron-rich labels, and checks the grids."""
+    from fmripost_phase.interfaces.qsm import VeinMask
+
+    chi, vein, nucleus = _vein_phantom()
+    affine = np.diag([2.0, 2.0, 2.0, 1.0])
+    chi_file, aseg_file = str(tmp_path / 'chi.nii.gz'), str(tmp_path / 'aseg.nii.gz')
+    nb.Nifti1Image(chi.astype(np.float32), affine).to_filename(chi_file)
+    nb.Nifti1Image(np.where(nucleus, 13, 2).astype(np.int16), affine).to_filename(aseg_file)
+
+    result = VeinMask(
+        in_file=chi_file,
+        segmentation=aseg_file,
+        metadata={'Type': 'ROI'},
+        average_metadata={'Units': 'ppm', 'ExcludedVolumes': [4], 'TrimFraction': 0.1},
+    ).run(cwd=tmp_path)
+    # What was averaged, but not what only describes the map
+    assert result.outputs.out_meta == {
+        'Type': 'ROI',
+        'ExcludedVolumes': [4],
+        'TrimFraction': 0.1,
+    }
+    img = nb.load(result.outputs.out_file)
+    veins = np.asanyarray(img.dataobj)
+    assert img.get_data_dtype() == np.uint8
+    np.testing.assert_array_equal(img.affine, affine)
+    assert veins[vein].mean() > 0.9
+    assert not veins[nucleus].any()
+
+    # Without the segmentation, nor any vein
+    nb.Nifti1Image(np.zeros((4, 4, 4), np.float32), affine).to_filename(chi_file)
+    result = VeinMask(in_file=chi_file).run(cwd=tmp_path)
+    assert not np.asanyarray(nb.load(result.outputs.out_file).dataobj).any()
+
+    with pytest.raises(ValueError, match='not on the grid'):
+        VeinMask(in_file=chi_file, segmentation=aseg_file).run(cwd=tmp_path)

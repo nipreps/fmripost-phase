@@ -18,8 +18,9 @@ series with the head-motion and distortion corrections fMRIPrep estimated from t
 magnitude series, then derives confounds and other outputs from it:
 
 - confounds from the phase data, including HighCor components;
-- with `--regression-method`, a magnitude series denoised by phase regression,
-  and the fitted phase noise;
+- with `--regression-method`, a magnitude series without the signal related to the
+  phase, which is attributed to large veins, and the signal that was removed;
+- with `--fqsm`, `--epi-qsm` and `--vein-mask`, susceptibility maps and a vein mask;
 - with `--jump`, `--jolt` and `--laplacian`, LayNII's temporal derivatives and
   Laplacian of the phase series;
 - with `--thermal-denoise-method`, magnitude and phase data with thermal noise removed.

@@ -54,6 +54,7 @@ from nipype.pipeline import engine as pe
 from packaging.version import Version
 
 from fmripost_phase import config
+from fmripost_phase.utils.qsm import VEIN_BACKGROUND_SIGMA, VEIN_THRESHOLD
 from fmripost_phase.utils.utils import _get_wf_name
 from fmripost_phase.workflows.runs import bold_filters, clean_datasinks, get_nss
 
@@ -915,8 +916,8 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
 
     ``echo`` is the echo's :class:`EchoInputs`, and ``n_echoes`` the number of echoes
     of the run that are postprocessed. The ``first`` echo of the run describes it, and
-    reconstructs the susceptibility maps (``--fqsm``, ``--epi-qsm``), which combine every
-    echo of the run, from their raw data.
+    reconstructs the susceptibility maps (``--fqsm``, ``--epi-qsm``, ``--vein-mask``), which
+    combine every echo of the run, from their raw data.
 
     The inputs (``inputnode``, see :data:`POSTPROC_FIELDS`) come from the earlier stages
     of :func:`init_run_wf`: the denoised magnitude and phase and their real and
@@ -940,7 +941,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     )
     from fmripost_phase.interfaces.laynii import LayNiiPhaseJolt, LayNiiPhaseLaplacian
     from fmripost_phase.interfaces.plotting import EPIQSMPlot
-    from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
+    from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean, VeinMask
     from fmripost_phase.utils.bids import CARPET_TEMPLATE, bids_uri, collect_std2anat
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
     from fmripost_phase.workflows.qc import init_phase_qc_wf
@@ -970,7 +971,17 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     # in the workflow of the run's first echo, from every echo's raw data. Those of an
     # echo processed on its own (--echo-idx) come from it only, and are named with it.
     combined = config.execution.echo_idx is None
-    builds_qsm = first and (config.workflow.fqsm or config.workflow.epi_qsm)
+    finds_veins = bool(first and config.workflow.vein_mask)
+    if finds_veins and not any(not space_plan.internal for space_plan in _volume_plans(plan)):
+        warn_or_raise(
+            f'--vein-mask was requested, but no vein mask of {Path(bold_file).name} will be '
+            'written: it is only written in volume spaces, and no output space is one.'
+        )
+        finds_veins = False
+
+    # The vein mask is found in the EPI-QSM map, which is only written with --epi-qsm
+    averages_qsm = bool(first and config.workflow.epi_qsm) or finds_veins
+    builds_qsm = (first and config.workflow.fqsm) or averages_qsm
     qsm = _qsm_inputs(bold_file, bold_metadata) if builds_qsm else None
 
     # fMRIPrep's derivatives, and the outputs of the earlier stages of the run
@@ -1123,7 +1134,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     if qsm:
         if run_inputs.dynamic_fmap:
             raise ValueError(
-                f'Susceptibility maps (--fqsm, --epi-qsm) of {Path(bold_file).name} '
+                f'Susceptibility maps (--fqsm, --epi-qsm, --vein-mask) of {Path(bold_file).name} '
                 f'are not supported: fMRIPrep corrected it with dynamic fieldmap '
                 f'{run_inputs.fmap_id} (MEDIC).'
             )
@@ -1256,13 +1267,13 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         native_derivatives['laplacian'] = (calc_laplacian, 'out_file')
 
     if qsm:
-        # Written with --fqsm, and averaged in each space with --epi-qsm
+        # Written with --fqsm, and averaged in each space with --epi-qsm or --vein-mask
         native_derivatives['fQSM'] = (qsm_series, 'out_file')
 
     # Derivatives computed in the BOLD reference space
     boldref_derivatives = {}
     if config.workflow.regression_method:
-        boldref_derivatives['phaseDenoised'] = (
+        boldref_derivatives['microvascular'] = (
             phase_regression_wf,
             'outputnode.denoised_magnitude',
         )
@@ -1275,7 +1286,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         'jolt': {'part': 'phase', 'suffix': 'bold'},
         'jump': {'part': 'phase', 'suffix': 'bold'},
         'laplacian': {'part': 'phase', 'suffix': 'bold'},
-        'phaseDenoised': {'part': 'mag', 'suffix': 'bold'},
+        'microvascular': {'part': 'mag', 'suffix': 'bold'},
         'phaseNoise': {'part': 'phase', 'suffix': 'bold'},
         'deltaPhase': {'part': 'phase', 'suffix': 'bold'},
         # The echoes are combined, and susceptibility is neither magnitude nor phase
@@ -1338,10 +1349,11 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             ),
             'Units': 'rad',
         },
-        'phaseDenoised': {
+        'microvascular': {
             'Description': (
-                'Magnitude data without the signal related to the unwrapped phase, fitted '
-                'in each voxel with orthogonal distance regression.'
+                'Magnitude data without the signal related to the unwrapped phase, '
+                'attributed to large veins, fitted in each voxel with orthogonal distance '
+                'regression.'
             ),
             'Units': 'arbitrary',
             'SliceTimingCorrected': bool(stc.apply),
@@ -1388,16 +1400,30 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             ),
             'Units': 'ppm',
         },
+        'veinmask': {
+            'Description': (
+                'Veins, found as focal increases of the temporal mean of the magnetic '
+                'susceptibility (EPI-QSM): voxels with a robust z-score above '
+                f'{VEIN_THRESHOLD:g}, after subtracting a local linear fit (Gaussian '
+                f'weights, standard deviation: {VEIN_BACKGROUND_SIGMA:g} mm).'
+            ),
+            'Type': 'ROI',
+        },
     }
 
     def _sidecar(derivative, space_plan):
         """The sidecar of a derivative in one space, with the files it comes from."""
-        if derivative in ('fQSM', 'EPIQSM'):
+        if derivative in ('fQSM', 'EPIQSM', 'veinmask'):
             # Every echo's raw magnitude and phase
+            sources = [*qsm['magnitude'], *qsm['phase']]
+            if derivative != 'fQSM' and fd_thresh is not None:
+                # The volumes to average are chosen from the framewise displacement
+                sources.append(run_inputs.confounds)
+
             return {
                 **_space_sidecar(
                     derivative_sidecars[derivative],
-                    [*qsm['magnitude'], *qsm['phase']],
+                    sources,
                     space_plan,
                 ),
                 'EchoTime': qsm['echo_times'],
@@ -1469,7 +1495,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             ])  # fmt:skip
 
     # Volumes with more head motion than --fd-thresh are left out of EPI-QSM
-    fd_thresh = config.workflow.fd_thresh if qsm and config.workflow.epi_qsm else None
+    fd_thresh = config.workflow.fd_thresh if averages_qsm else None
     if fd_thresh is not None and not run_inputs.confounds:
         warn_or_raise(
             f"--fd-thresh was requested, but fMRIPrep's confounds of {bold_file} were not "
@@ -1496,6 +1522,14 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     for space_plan in volume_plans:
         slug = space_slug(space_plan)
         for derivative in derivatives:
+            if (
+                derivative == 'fQSM'
+                and space_plan.internal
+                and not (config.workflow.fqsm or config.workflow.epi_qsm)
+            ):
+                # The vein mask is not sampled on surfaces
+                continue
+
             # The node that computes the phase change in this space, if any
             delta_node = None
             if space_plan.kind == 'func':
@@ -1540,7 +1574,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             if delta_node is not None:
                 volume_sources['deltaPhaseWrap'][space_plan.key] = (delta_node, 'wrap_fraction')
 
-            if derivative == 'fQSM' and config.workflow.epi_qsm:
+            if derivative == 'fQSM' and averages_qsm:
                 # EPI-QSM: the temporal mean of the susceptibility series in this space,
                 # over the volumes whose mask (resampled alike) contains each voxel
                 masks_space_wf = _init_resample_wf(
@@ -1570,7 +1604,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                 ])  # fmt:skip
                 volume_sources['EPIQSM'][space_plan.key] = (qsm_mean, 'out_file')
 
-                if not space_plan.internal:
+                if config.workflow.epi_qsm and not space_plan.internal:
                     ds_epi_qsm = pe.Node(
                         DerivativesDataSink(
                             compress=True,
@@ -1587,10 +1621,12 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                         ]),
                     ])  # fmt:skip
 
-                if space_plan is report_plan:
-                    epi_qsm_plot = pe.Node(EPIQSMPlot(), name='epi_qsm_plot')
-                    # Outlines of FreeSurfer's deep gray matter and ventricles, from
-                    # fMRIPrep, brought onto the map with fMRIPrep's transforms
+                # fMRIPrep's FreeSurfer segmentation, brought onto the map with fMRIPrep's
+                # transforms: the deep gray matter is left out of the vein mask, and
+                # outlined in the report, with the ventricles
+                resample_aseg = None
+                find_space_veins = finds_veins and not space_plan.internal
+                if find_space_veins or space_plan is report_plan:
                     aseg_xfms = _aseg_transforms(space_plan, run_inputs)
                     if aseg_xfms is not None:
                         resample_aseg = pe.Node(
@@ -1602,11 +1638,83 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                                 interpolation='MultiLabel',
                                 args='-u int',
                             ),
-                            name='resample_aseg',
+                            name=(
+                                'resample_aseg'
+                                if space_plan is report_plan
+                                else f'resample_aseg_{slug}'
+                            ),
                         )
                         workflow.connect([
                             (qsm_mean, resample_aseg, [('out_file', 'reference_image')]),
+                        ])  # fmt:skip
+
+                if find_space_veins:
+                    vein_meta = {
+                        key: value
+                        for key, value in _sidecar('veinmask', space_plan).items()
+                        if key not in ('RepetitionTime', 'SliceTimingCorrected')
+                    }
+                    find_veins = pe.Node(VeinMask(), name=f'find_veins_{slug}')
+                    workflow.connect([
+                        (qsm_mean, find_veins, [
+                            ('out_file', 'in_file'),
+                            ('out_meta', 'average_metadata'),
+                        ]),
+                    ])  # fmt:skip
+                    if resample_aseg is None:
+                        warn_or_raise(
+                            f'The vein mask of {Path(bold_file).name} ({space_plan.key}) may '
+                            'include iron-rich deep gray matter, as susceptible as veins: '
+                            "fMRIPrep's FreeSurfer segmentation, or its transforms to this "
+                            'space, were not found.'
+                        )
+                    else:
+                        vein_meta['Description'] += (
+                            " The iron-rich deep gray matter of fMRIPrep's FreeSurfer "
+                            'segmentation was left out.'
+                        )
+                        aseg_sources = [run_inputs.anat['aseg']]
+                        if space_plan.kind == 'func':
+                            # The other spaces' sources already have the coregistration
+                            aseg_sources += run_inputs.coreg_chain
+
+                        vein_meta['Sources'] = [
+                            *vein_meta['Sources'],
+                            *(bids_uri(path, dataset_links) for path in aseg_sources),
+                        ]
+                        workflow.connect([
+                            (resample_aseg, find_veins, [('output_image', 'segmentation')]),
+                        ])  # fmt:skip
+
+                    find_veins.inputs.metadata = vein_meta
+                    ds_veins = pe.Node(
+                        DerivativesDataSink(
+                            desc='veinmask',
+                            suffix='mask',
+                            compress=True,
+                            dismiss_entities=derivative_metadata['fQSM']['dismiss_entities'],
+                            **space_plan.entities,
+                        ),
+                        name=f'ds_veinmask_{slug}',
+                        mem_gb=estimate_datasink_mem_gb(),
+                    )
+                    workflow.connect([
+                        (find_veins, ds_veins, [
+                            ('out_file', 'in_file'),
+                            ('out_meta', 'meta_dict'),
+                        ]),
+                    ])  # fmt:skip
+
+                if space_plan is report_plan:
+                    epi_qsm_plot = pe.Node(EPIQSMPlot(), name='epi_qsm_plot')
+                    if resample_aseg is not None:
+                        workflow.connect([
                             (resample_aseg, epi_qsm_plot, [('output_image', 'segmentation')]),
+                        ])  # fmt:skip
+
+                    if find_space_veins:
+                        workflow.connect([
+                            (find_veins, epi_qsm_plot, [('out_file', 'vein_mask')]),
                         ])  # fmt:skip
 
                     if fd_thresh is not None:
@@ -1754,6 +1862,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
                     'two_pass': not config.workflow.qsm_one_pass,
                     'fqsm': bool(config.workflow.fqsm),
                     'epi_qsm': bool(config.workflow.epi_qsm),
+                    'vein_mask': finds_veins,
                     'fieldmap': bool(run_inputs.fmap_id),
                     'fd_thresh': fd_thresh,
                 }
@@ -1819,8 +1928,8 @@ def _qsm_inputs(bold_file, metadata):
     field_strength = metadata.get('MagneticFieldStrength')
     if not field_strength:
         raise ValueError(
-            f'QSM (--fqsm, --epi-qsm) needs the MagneticFieldStrength of {bold_file}, '
-            'which its metadata lacks.'
+            'QSM (--fqsm, --epi-qsm, --vein-mask) needs the MagneticFieldStrength of '
+            f'{bold_file}, which its metadata lacks.'
         )
 
     magnitude = sorted(
@@ -2266,7 +2375,7 @@ def _run_description(
     magnitude, in seconds, or ``None`` if it was not corrected.
     ``delta_phase`` is whether the temporal phase change was computed.
     ``qsm`` describes the susceptibility maps, if any were reconstructed: a dictionary
-    with ``n_echoes``, ``two_pass``, ``fqsm`` and ``epi_qsm``.
+    with ``n_echoes``, ``two_pass``, ``fqsm``, ``epi_qsm`` and ``vein_mask``.
     ``n_echoes`` is the number of echoes of the run that were postprocessed.
     ``regression`` describes the phase regression, if any: a dictionary with
     ``noise_filter`` (Hz, or ``None`` if estimated from the phase).
@@ -2305,6 +2414,12 @@ def _run_description(
     True
     >>> 'echoes' in se
     False
+    >>> 'veins' in se
+    False
+    >>> qsm = {'n_echoes': 1, 'two_pass': False, 'fqsm': False, 'epi_qsm': False}
+    >>> veins = _run_description(None, None, False, True, [], qsm={**qsm, 'vein_mask': True})
+    >>> 'EPI-QSM was computed' in veins and 'Veins were found' in veins
+    True
     >>> reg = _run_description(None, None, False, True, [], regression={'noise_filter': None})
     >>> 'orthogonal distance' in reg and 'respiration peak' in reg
     True
@@ -2431,8 +2546,8 @@ also computed, to identify the voxels near wrapping or dominated by noise.""")
                 'Phase regression',
                 [
                     f"""\
-Signal from large veins was suppressed in the magnitude data by phase regression
-[@menon2002phase; @stanley2021phase].
+Signal attributed to large veins was removed from the magnitude data by phase regression
+[@menon2002phase; @stanley2021phase], which removes the signal related to the phase.
 In each brain voxel, the magnitude and unwrapped phase were detrended with Legendre
 polynomials (of order 1 + the duration in seconds / 150, rounded), and a line was fitted
 to them with orthogonal distance regression.
@@ -2498,7 +2613,15 @@ The phase change was not sampled, as it wraps."""
     return '\n' + _section('Output spaces', [text])
 
 
-def _qsm_description(n_echoes, two_pass, fqsm, epi_qsm, fieldmap=False, fd_thresh=None):
+def _qsm_description(
+    n_echoes,
+    two_pass,
+    fqsm,
+    epi_qsm,
+    vein_mask=False,
+    fieldmap=False,
+    fd_thresh=None,
+):
     """Methods boilerplate of the susceptibility maps (fQSM and EPI-QSM), by paragraph."""
     field = """\
 Magnetic susceptibility was reconstructed from every volume, in the native space of the run
@@ -2548,7 +2671,7 @@ second inversion, with the holes of the mask filled."""
 The susceptibility, in ppm, was not referenced to any region."""
     paragraphs = [field, background, mask, inversion]
 
-    if epi_qsm:
+    if epi_qsm or vein_mask:
         what = 'Besides the susceptibility series (fQSM), ' if fqsm else ''
         text = f"""\
 {what}EPI-QSM was computed in each output space as the
@@ -2562,6 +2685,15 @@ Volumes with a framewise displacement [@power_fd_dvars] above {fd_thresh} mm wer
 of the average."""
 
         paragraphs.append(text)
+
+    if vein_mask:
+        paragraphs.append(f"""\
+Veins were found in the EPI-QSM map of each volume output space, as focal increases of the
+susceptibility: a local linear fit of the map (with Gaussian weights, standard deviation:
+{VEIN_BACKGROUND_SIGMA:g} mm) was subtracted, and the voxels with a robust z-score (from
+the median absolute deviation) above {VEIN_THRESHOLD:g} were kept, without the iron-rich
+deep gray matter (caudate, putamen, pallidum, accumbens, and ventral diencephalon) where
+*fMRIPrep*'s FreeSurfer segmentation was available.""")
 
     return paragraphs
 

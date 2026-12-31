@@ -26,6 +26,7 @@ import os
 
 import nibabel as nb
 import numpy as np
+from nipype import logging
 from nipype.interfaces.base import (
     BaseInterfaceInputSpec,
     File,
@@ -36,6 +37,8 @@ from nipype.interfaces.base import (
     traits,
 )
 from scipy import ndimage
+
+LOGGER = logging.getLogger('nipype.interface')
 
 
 class _VSHARPInputSpec(BaseInterfaceInputSpec):
@@ -790,4 +793,64 @@ class QSMTemporalMean(SimpleInterface):
         out_img.header.set_slope_inter(1, 0)
         self._results['out_file'] = os.path.abspath('qsm_mean.nii.gz')
         out_img.to_filename(self._results['out_file'])
+        return runtime
+
+
+class _VeinMaskInputSpec(BaseInterfaceInputSpec):
+    in_file = File(exists=True, mandatory=True, desc='Susceptibility map (EPI-QSM), in ppm')
+    segmentation = File(
+        exists=True,
+        desc=(
+            'FreeSurfer segmentation (aseg) on the grid of the map, to leave out the '
+            'iron-rich deep gray matter'
+        ),
+    )
+    metadata = traits.Dict(usedefault=True, desc='Sidecar metadata, to add to')
+    average_metadata = traits.Dict(
+        usedefault=True,
+        desc='Metadata of the map (QSMTemporalMean.out_meta), to say what was averaged',
+    )
+
+
+class _VeinMaskOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='Mask of the venous voxels')
+    out_meta = traits.Dict(desc='The metadata, with how the volumes were averaged')
+
+
+#: Metadata of the EPI-QSM map that also describe the vein mask found in it
+_AVERAGE_FIELDS = ('TrimFraction', 'FramewiseDisplacementThreshold', 'ExcludedVolumes')
+
+
+class VeinMask(SimpleInterface):
+    """Find the veins of an EPI-QSM map (see :func:`fmripost_phase.utils.qsm.vein_mask`)."""
+
+    input_spec = _VeinMaskInputSpec
+    output_spec = _VeinMaskOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.qsm import IRON_RICH_LABELS, vein_mask
+
+        img = nb.load(self.inputs.in_file)
+        exclude = None
+        if isdefined(self.inputs.segmentation):
+            labels = np.asanyarray(nb.load(self.inputs.segmentation).dataobj)
+            if labels.shape != img.shape:
+                raise ValueError(
+                    f'The segmentation {labels.shape} is not on the grid of the '
+                    f'susceptibility map {img.shape}.'
+                )
+
+            exclude = np.isin(labels, IRON_RICH_LABELS)
+
+        average = self.inputs.average_metadata
+        self._results['out_meta'] = {
+            **self.inputs.metadata,
+            **{key: average[key] for key in _AVERAGE_FIELDS if key in average},
+        }
+        veins = vein_mask(img.get_fdata(), img.header.get_zooms()[:3], exclude=exclude)
+        if not veins.any():
+            LOGGER.warning('No veins were found in %s.', self.inputs.in_file)
+
+        self._results['out_file'] = os.path.join(runtime.cwd, 'veins.nii.gz')
+        _write(veins, img.affine, self._results['out_file'], dtype=np.uint8)
         return runtime
