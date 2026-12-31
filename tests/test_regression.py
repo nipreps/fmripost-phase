@@ -156,6 +156,16 @@ def test_phase_regression_cutoff_from_valid_voxels(invalid):
     assert not noise[5:].any()
 
 
+def test_phase_regression_no_valid_voxels():
+    """Nothing is removed if no voxel can be fitted."""
+    magnitude, phase, _ = _series(n_voxels=3)
+    noise, cutoff = phase_regression(magnitude, np.zeros_like(phase), T_R)
+    assert cutoff == 0.15
+    assert not noise.any()
+    # The fit itself also accepts voxels without noise
+    assert not fit_odr(phase, magnitude, np.zeros(3), np.ones(3)).any()
+
+
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('constant', ['phase', 'magnitude'])
 def test_phase_regression_constant_series(constant, dtype):
@@ -229,14 +239,22 @@ def test_odrfit(tmp_path, monkeypatch):
     assert interface.run().outputs.noise_filter == 0.2
 
 
-def test_odrfit_shape_mismatch(tmp_path, monkeypatch):
-    """Series on different grids are an error."""
+@pytest.mark.parametrize(
+    ('phase_shape', 'mask', 'message'),
+    [
+        ((2, 2, 2, 19), np.ones((2, 2, 2)), 'same shape'),
+        ((2, 2, 2, 20), np.ones((2, 2, 3)), 'not on the grid'),
+        ((2, 2, 2, 20), np.zeros((2, 2, 2)), 'is empty'),
+    ],
+)
+def test_odrfit_invalid_inputs(tmp_path, monkeypatch, phase_shape, mask, message):
+    """Images on different grids, and an empty mask, are errors."""
     monkeypatch.chdir(tmp_path)
     interface = ODRFit(
         magnitude=_write(tmp_path / 'mag.nii.gz', np.ones((2, 2, 2, 20), dtype=np.float32)),
-        phase=_write(tmp_path / 'phase.nii.gz', np.ones((2, 2, 2, 19), dtype=np.float32)),
-        mask=_write(tmp_path / 'mask.nii.gz', np.ones((2, 2, 2), dtype=np.uint8)),
+        phase=_write(tmp_path / 'phase.nii.gz', np.ones(phase_shape, dtype=np.float32)),
+        mask=_write(tmp_path / 'mask.nii.gz', mask.astype(np.uint8)),
         TR=T_R,
     )
-    with pytest.raises(ValueError, match='same shape'):
+    with pytest.raises(ValueError, match=message):
         interface.run()
