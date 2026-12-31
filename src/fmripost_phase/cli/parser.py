@@ -293,6 +293,17 @@ def _build_parser(**kwargs):
         ),
     )
     g_phase.add_argument(
+        '--vein-mask',
+        dest='vein_mask',
+        action='store_true',
+        default=False,
+        help=(
+            'Output a mask of the veins, found as focal increases of the temporal mean of '
+            'the susceptibility maps (EPI-QSM), in each volume output space. '
+            'It is computed from the same per-volume reconstructions as --fqsm.'
+        ),
+    )
+    g_phase.add_argument(
         '--qsm-one-pass',
         dest='qsm_one_pass',
         action='store_true',
@@ -310,7 +321,7 @@ def _build_parser(**kwargs):
         default=None,
         metavar='MM',
         help=(
-            'With --epi-qsm, leave out of the average the volumes whose framewise '
+            'With --epi-qsm or --vein-mask, leave out of the average the volumes whose framewise '
             "displacement (from fMRIPrep's confounds) exceeds this threshold, in mm "
             '(default: none are left out).'
         ),
@@ -882,8 +893,8 @@ def parse_args(args=None, namespace=None):
                 f'--fd-thresh must be a finite, positive number, not {config.workflow.fd_thresh}.'
             )
 
-        if not config.workflow.epi_qsm:
-            parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm.')
+        if not (config.workflow.epi_qsm or config.workflow.vein_mask):
+            parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm or --vein-mask.')
 
     if not config.execution.notrack:
         import importlib.util

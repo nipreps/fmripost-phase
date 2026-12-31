@@ -222,6 +222,7 @@ class _EPIQSMPlotInputSpec(BaseInterfaceInputSpec):
         exists=True,
         desc="fMRIPrep's FreeSurfer segmentation (desc-aseg_dseg), on the grid of in_file",
     )
+    vein_mask = File(exists=True, desc='Vein mask, on the grid of in_file')
     vmax = traits.Float(0.1, usedefault=True, desc='Display range: +/- vmax ppm')
     n_cuts = traits.Int(8, usedefault=True, desc='Number of slices per view')
 
@@ -240,6 +241,8 @@ QSM_REGIONS = (
     ('thalamus', (10, 49), '#e070ff'),
     ('lateral ventricles', (4, 43), '#40d0ff'),
 )
+#: Color of the vein mask on the EPI-QSM map
+VEIN_COLOR = '#40ff40'
 
 
 class EPIQSMPlot(SimpleInterface):
@@ -248,7 +251,8 @@ class EPIQSMPlot(SimpleInterface):
     Above, axial and sagittal slices of the map, with a fixed, symmetric gray scale.
     With fMRIPrep's FreeSurfer segmentation, the deep gray matter and the lateral
     ventricles are outlined (see :data:`QSM_REGIONS`), the slices are centered on them,
-    and the legend gives the median susceptibility in each.
+    and the legend gives the median susceptibility in each. The vein mask, if given, is
+    filled in.
     Below, the robust z-score of each volume's difference from the voxelwise median
     (the outlier score in the sidecar), with the framewise displacement when the
     confounds are given, the non-steady-state volumes shaded, and the volumes left out
@@ -305,6 +309,11 @@ class EPIQSMPlot(SimpleInterface):
                     median = float(np.median(chi[inside])) if inside.any() else np.nan
                     regions.append((name, region, color, median))
 
+        veins = None
+        if isdefined(self.inputs.vein_mask):
+            veins_img = nb.as_closest_canonical(nb.load(self.inputs.vein_mask))
+            veins = np.asanyarray(veins_img.dataobj) > 0
+
         # The slices cover the outlined regions if any, the whole map otherwise
         extent = np.argwhere(np.any([r[1] for r in regions], axis=0) if regions else defined)
         if extent.size:
@@ -339,10 +348,19 @@ class EPIQSMPlot(SimpleInterface):
                     if outline.any():
                         ax.contour(outline, levels=[0.5], colors=color, linewidths=0.8)
 
+                if veins is not None:
+                    filled = take_mask(veins, axis, k)
+                    ax.imshow(
+                        np.ma.masked_where(~filled, filled),
+                        origin='lower',
+                        cmap=mpl.colors.ListedColormap([VEIN_COLOR]),
+                        interpolation='nearest',
+                    )
+
                 ax.set_axis_off()
                 ax.set_facecolor('k')
 
-        if regions:
+        if regions or veins is not None:
             from matplotlib.lines import Line2D
 
             handles = [
@@ -355,6 +373,10 @@ class EPIQSMPlot(SimpleInterface):
                 )
                 for name, _, color, median in regions
             ]
+            if veins is not None:
+                label = f'veins: {int(veins.sum())} voxels'
+                handles.append(Line2D([], [], color=VEIN_COLOR, lw=5, label=label))
+
             fig.legend(
                 handles=handles,
                 loc='upper center',

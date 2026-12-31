@@ -608,6 +608,8 @@ class workflow(_Config):
     """Reconstruct a susceptibility map from every volume, and output the series (fQSM)."""
     epi_qsm = None
     """Output the temporal mean of the per-volume susceptibility maps (EPI-QSM)."""
+    vein_mask = None
+    """Output a mask of the veins, found in the EPI-QSM map."""
     qsm_one_pass = False
     """Invert each volume once, without filling the holes of its mask from a second
     inversion (two-pass masking)."""

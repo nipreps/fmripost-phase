@@ -80,10 +80,12 @@ def test_qsm_options(tmp_path):
     opts = _parse(tmp_path)
     assert opts.fqsm is False
     assert opts.epi_qsm is False
+    assert opts.vein_mask is False
     assert opts.qsm_one_pass is False
-    opts = _parse(tmp_path, '--fqsm', '--epi-qsm', '--qsm-one-pass')
+    opts = _parse(tmp_path, '--fqsm', '--epi-qsm', '--vein-mask', '--qsm-one-pass')
     assert opts.fqsm is True
     assert opts.epi_qsm is True
+    assert opts.vein_mask is True
     assert opts.qsm_one_pass is True
 
 
@@ -106,6 +108,12 @@ def test_fd_thresh_checks(tmp_path, restore_config, capsys, args, message):
         _config_parse(tmp_path, *args)
 
     assert message in capsys.readouterr().err
+
+
+def test_fd_thresh_vein_mask(tmp_path, restore_config):
+    """--fd-thresh also applies to the average that the vein mask is found in."""
+    _config_parse(tmp_path, '--vein-mask', '--fd-thresh', '0.5')
+    assert restore_config.workflow.fd_thresh == 0.5
 
 
 def test_unwrap(tmp_path):

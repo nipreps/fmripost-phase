@@ -253,7 +253,7 @@ neighboring voxels by their magnitude (the division itself uses the phase alone)
 As it wraps, it is never interpolated: in every other output space, the real and imaginary
 parts are resampled from the run's original grid in a single interpolation step,
 and the phase change is computed there.
-The susceptibility maps (``--fqsm``, ``--epi-qsm``) are reconstructed in the run's original
+The susceptibility maps (``--fqsm``, ``--epi-qsm``, ``--vein-mask``) are reconstructed in the run's original
 grid, and resampled like the phase jolt, jump, and Laplacian (see :ref:`workflows_qsm`).
 Surface output spaces and CIFTI outputs (``--cifti-output``) are sampled from the
 derivatives in the anatomical reference (and, for the subcortical structures of CIFTI,
@@ -273,8 +273,8 @@ The phase change itself wraps, so it is not sampled on surfaces or in CIFTI.
 Quantitative Susceptibility Mapping
 *************************************
 
-With ``--fqsm`` or ``--epi-qsm``, a quantitative susceptibility map is reconstructed from
-every volume of a run, with QSMxT and fMRIPost-Phase's own steps, following the multi-echo
+With ``--fqsm``, ``--epi-qsm`` or ``--vein-mask``, a quantitative susceptibility map is
+reconstructed from every volume of a run, with QSMxT and fMRIPost-Phase's own steps, following the multi-echo
 EPI-QSM pipeline of Kiersnowski et al. (2025, doi:10.1002/mrm.30267).
 The echoes of a multi-echo run are combined, so the maps are built once per run, in the
 workflow of its first echo, from the raw magnitude and phase of every echo
@@ -325,6 +325,49 @@ contains it (above 0.5), so that the zeros outside the masks, blurred by interpo
 at their edges, are not averaged as susceptibility.
 
 
+.. _workflows_veins:
+
+*********
+Vein Mask
+*********
+
+With ``--vein-mask``, veins are found in the EPI-QSM map (see :ref:`workflows_qsm`) of
+each volume output space, as deoxygenated blood is paramagnetic:
+
+1. fMRIPrep's FreeSurfer segmentation is brought onto the map, and the iron-rich deep gray
+   matter (caudate, putamen, pallidum, accumbens, and ventral diencephalon), as
+   paramagnetic as veins, is left out.
+   Without the segmentation, it is not left out, with a warning (an error with
+   ``--error-on-warnings``).
+2. The background of the map is subtracted: around each voxel, a plane is fitted to the
+   defined voxels, with Gaussian weights (standard deviation: 5 mm).
+   Unlike an average, it follows gradients up to the edge of the brain.
+   The susceptibility varies smoothly across the brain by as much as a vein changes a
+   voxel, so the map itself is not thresholded.
+3. The voxels whose difference is more than 3 robust standard deviations (from the median
+   absolute deviation) above the median are the veins.
+
+.. warning::
+
+   At the usual resolutions of fMRI, most veins are smaller than a voxel, and the mask
+   mostly finds the large ones, such as the internal cerebral veins, the vein of Galen and
+   the straight sinus. Many pial veins are missed, as they lie at the edge of the brain
+   mask, which the reconstruction erodes.
+   Near air-tissue boundaries (for example, above the temporal bones), and in other iron or
+   blood deposits, the mask includes voxels that are not veins.
+   Compare it with the figure in the report before using it, and use ``--fd-thresh`` if
+   the run has much head motion.
+
+   The background and the threshold were chosen on 10 volumes of one subject (2 mm voxels,
+   3 T, 5 echoes), without a reference segmentation of the veins, and may not suit other data.
+   In that map, 17% of the voxels of the mask had a focal increase of R2*, as veins
+   do, against 3% of the other voxels.
+
+   The veins are found in each output space separately, so the masks of a run differ
+   slightly between spaces, mostly by shifts of up to one voxel.
+   Use the mask of the space the data are analyzed in.
+
+
 *********
 RETROICOR
 *********
@@ -363,7 +406,7 @@ In the BOLD reference space, for each echo and each voxel of fMRIPrep's brain ma
 4. A line is fitted to the two series with orthogonal distance regression, which allows
    for noise in both, weighted by those standard deviations.
 5. The fitted magnitude (``desc-phaseNoise``) is subtracted from the magnitude
-   (``desc-phaseDenoised``).
+   (``desc-microvascular``).
 
 The denoised magnitude keeps its mean and slow trends, so remove trends in later analyses
 as usual. It is unchanged outside the brain mask, in the non-steady-state volumes, and in

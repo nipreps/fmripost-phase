@@ -49,6 +49,14 @@ Karsa et al., 2020).
 import numpy as np
 from scipy import ndimage
 
+#: FreeSurfer labels of the iron-rich deep gray matter, as paramagnetic as veins: caudate,
+#: putamen, pallidum, accumbens, and ventral diencephalon (red nucleus, substantia nigra)
+IRON_RICH_LABELS = (11, 50, 12, 51, 13, 52, 26, 58, 28, 60)
+#: Standard deviation (mm) of the Gaussian weights of the fit of the background of veins
+VEIN_BACKGROUND_SIGMA = 5.0
+#: Robust z-score of the susceptibility above its background, from which a voxel is venous
+VEIN_THRESHOLD = 3.0
+
 #: Below this fraction of a kernel inside the mask, a voxel is outside the eroded mask.
 _INSIDE = 0.999
 
@@ -539,6 +547,125 @@ def temporal_mean(
         deviation = np.sqrt(squares / counts)
 
     return mean, deviation
+
+
+def local_linear_background(data, used, sigmas):
+    """Fit a plane around each voxel, with Gaussian weights, and evaluate it there.
+
+    A Gaussian average is biased wherever the voxels it averages are not centered on the
+    voxel, as at the edge of the brain: on the high side of a smooth gradient, it is too
+    low. The plane follows the gradient instead.
+
+    Parameters
+    ----------
+    data : :obj:`numpy.ndarray`
+        3D map.
+    used : :obj:`numpy.ndarray`
+        Boolean mask of the voxels to fit, and to evaluate the fit in.
+    sigmas : sequence of :obj:`float`
+        Standard deviation of the Gaussian weights along each axis, in voxels.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The background of each voxel of ``used``, in the order of ``data[used]``.
+
+    Examples
+    --------
+    >>> ramp = np.arange(12.0)[:, None, None] * np.ones((12, 12, 12))
+    >>> used = np.ones(ramp.shape, dtype=bool)
+    >>> bool(np.allclose(local_linear_background(ramp, used, (2, 2, 2)), ramp[used], atol=0.01))
+    True
+    """
+    weight = ndimage.gaussian_filter(used.astype(float), sigmas, mode='constant')[used]
+
+    def average(values):
+        total = ndimage.gaussian_filter(np.where(used, values, 0.0), sigmas, mode='constant')
+        return total[used] / weight
+
+    # Coordinates in standard deviations of the Gaussian, so their covariances are about 1
+    coords = [
+        (axis - axis.mean()) / sigma
+        for axis, sigma in zip(
+            np.meshgrid(*[np.arange(n, dtype=float) for n in data.shape], indexing='ij'),
+            sigmas,
+            strict=True,
+        )
+    ]
+    data_mean = average(data)
+    means = [average(coord) for coord in coords]
+    covariance = np.empty((weight.size, 3, 3))
+    projection = np.empty((weight.size, 3))
+    for i in range(3):
+        projection[:, i] = average(coords[i] * data) - means[i] * data_mean
+        for j in range(i, 3):
+            covariance[:, i, j] = average(coords[i] * coords[j]) - means[i] * means[j]
+            covariance[:, j, i] = covariance[:, i, j]
+
+    # A small ridge, for voxels whose neighbors are all in one plane or line
+    covariance += 1e-3 * np.eye(3)
+    slopes = np.linalg.solve(covariance, projection[..., None])[..., 0]
+    offsets = np.stack([coord[used] - mean for coord, mean in zip(coords, means, strict=True)])
+    return data_mean + np.sum(slopes * offsets.T, axis=-1)
+
+
+def vein_mask(
+    chi,
+    voxel_size,
+    exclude=None,
+    sigma=VEIN_BACKGROUND_SIGMA,
+    threshold=VEIN_THRESHOLD,
+):
+    """Find the veins of a susceptibility map: focal increases over the local background.
+
+    Deoxygenated blood is paramagnetic, so veins are brighter than the tissue around
+    them. EPI-QSM also varies smoothly across the brain, by as much as the partial volume
+    of a vein changes a voxel, so the map is not thresholded directly: its background, a
+    local linear fit over the defined voxels (:func:`local_linear_background`), is
+    subtracted first. The voxels whose difference has a robust z-score (:func:`robust_z`)
+    above ``threshold`` are venous.
+
+    Parameters
+    ----------
+    chi : :obj:`numpy.ndarray`
+        3D susceptibility map, zero (or not finite) where it is not defined.
+    voxel_size : sequence of :obj:`float`
+        Voxel size, in mm.
+    exclude : :obj:`numpy.ndarray`, optional
+        Voxels that are never venous, such as the iron-rich deep gray matter
+        (:data:`IRON_RICH_LABELS`). They are left out of the background and the z-scores too.
+    sigma : :obj:`float`
+        Standard deviation of the Gaussian weights of the background fit, in mm.
+    threshold : :obj:`float`
+        Minimum robust z-score of a venous voxel.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        Boolean mask of the venous voxels.
+
+    Examples
+    --------
+    >>> chi = 0.01 * np.random.default_rng(0).standard_normal((20, 20, 20))
+    >>> chi += np.linspace(0.1, 0.5, 20)[:, None, None]
+    >>> chi[5, 5] += 0.2
+    >>> veins = vein_mask(chi, (2, 2, 2))
+    >>> bool(veins[5, 5].all()), bool(veins.mean() < 0.01)
+    (True, True)
+    """
+    used = np.isfinite(chi) & (chi != 0)
+    if exclude is not None:
+        used &= ~np.asarray(exclude, dtype=bool)
+
+    veins = np.zeros(chi.shape, dtype=bool)
+    if not used.any():
+        return veins
+
+    sigmas = sigma / np.asarray(voxel_size, dtype=float)
+    # Not finite values would spread through the products of the fit
+    data = np.where(used, chi, 0).astype(float)
+    veins[used] = robust_z(data[used] - local_linear_background(data, used, sigmas)) > threshold
+    return veins
 
 
 def robust_z(values):
