@@ -1,7 +1,7 @@
 # emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
 # vi: set ft=python sts=4 ts=4 sw=4 et:
 #
-# Copyright 2021 The NiPreps Developers <nipreps@gmail.com>
+# Copyright 2026 The NiPreps Developers <nipreps@gmail.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -22,269 +22,98 @@
 #
 """Interfaces for phase regression."""
 
+import os
+
+import nibabel as nb
 import numpy as np
+from nipype import logging
 from nipype.interfaces.base import (
     BaseInterfaceInputSpec,
     File,
     SimpleInterface,
     TraitedSpec,
+    isdefined,
     traits,
 )
 
+LOGGER = logging.getLogger('nipype.interface')
+
 
 class _ODRFitInputSpec(BaseInterfaceInputSpec):
-    phase = File(exists=True, mandatory=True, desc='phase image')
-    magnitude = File(exists=True, mandatory=True, desc='magnitude image')
-    mask = File(exists=True, mandatory=True, desc='mask')
-    TR = traits.Float(mandatory=True, desc='Repetition time of scan')
-    noise_filter = traits.Float(mandatory=True, desc='high-pass filter threshold')
+    magnitude = File(exists=True, mandatory=True, desc='Magnitude series')
+    phase = File(exists=True, mandatory=True, desc='Unwrapped phase series, in radians')
+    mask = File(exists=True, mandatory=True, desc='Brain mask on the grid of the series')
+    TR = traits.Float(mandatory=True, desc='Repetition time, in seconds')
+    noise_filter = traits.Float(
+        desc=(
+            'Frequency (Hz) above which the series are considered noise. '
+            'By default, it is estimated from the respiration peak of the phase'
+        ),
+    )
+    skip_vols = traits.Int(
+        0,
+        usedefault=True,
+        desc='Non-steady-state volumes at the start of the series, left out of the fit',
+    )
 
 
 class _ODRFitOutputSpec(TraitedSpec):
-    sim = File(exists=True, mandatory=True, desc='')
-    filt = File(exists=True, mandatory=True, desc='')
-    residuals = File(exists=True, mandatory=True, desc='')
-    xres = File(exists=True, mandatory=True, desc='')
-    yres = File(exists=True, mandatory=True, desc='')
-    xplus = File(exists=True, mandatory=True, desc='')
-    stdp = File(exists=True, mandatory=True, desc='')
-    stdm = File(exists=True, mandatory=True, desc='')
-    r2 = File(exists=True, mandatory=True, desc='')
-    estimate = File(exists=True, mandatory=True, desc='')
+    denoised = File(exists=True, desc='Magnitude series without the phase-related signal')
+    noise = File(exists=True, desc='Phase-related signal of the magnitude')
+    noise_filter = traits.Float(desc='Frequency (Hz) above which noise was estimated')
 
 
 class ODRFit(SimpleInterface):
-    """Regress phase from magnitude with orthogonal distance regression."""
+    """Regress the phase out of the magnitude with orthogonal distance regression.
+
+    The magnitude keeps its mean and slow trends, and is the sum of the two outputs.
+    It is unchanged outside the mask and in the non-steady-state volumes.
+    See :func:`~fmripost_phase.utils.regression.phase_regression`.
+    """
 
     input_spec = _ODRFitInputSpec
     output_spec = _ODRFitOutputSpec
 
     def _run_interface(self, runtime):
-        import nibabel as nb
-        import scipy.odr.odrpack as odr
-        from nipype.utils.filemanip import fname_presuffix
+        from fmripost_phase.interfaces.complex import _float_image
+        from fmripost_phase.utils.regression import phase_regression
 
-        # Load phase, magnitude and mask
         mag_img = nb.load(self.inputs.magnitude)
-        mag_data = mag_img.get_fdata()
-
         phase_img = nb.load(self.inputs.phase)
-        phase_data = phase_img.get_fdata()
-
         mask_img = nb.load(self.inputs.mask)
-        mask_data = mask_img.get_fdata()
+        if mag_img.ndim != 4 or phase_img.shape != mag_img.shape:
+            raise ValueError(
+                f'The magnitude {mag_img.shape} and phase {phase_img.shape} are not 4D '
+                'series of the same shape.'
+            )
 
-        # Set TR and filter threshold
-        TR = float(self.inputs.TR)
-        noise_lb = float(self.inputs.noise_filter)
+        if mask_img.shape[:3] != mag_img.shape[:3]:
+            raise ValueError(
+                f'The mask {mask_img.shape} is not on the grid of the series {mag_img.shape}.'
+            )
 
-        # Create variables were the outputs will be saved
-        out_shape = np.array(mag_data.shape)  # 4D variable with the shape
-        nt = mag_data.shape[-1]
+        mask = np.asanyarray(mask_img.dataobj).reshape(mag_img.shape[:3]) > 0
+        if not mask.any():
+            raise ValueError(f'The mask {self.inputs.mask} is empty.')
 
-        # Array of zeros with length = number of voxels
-        scales = np.zeros(np.prod(out_shape[0:-1]))
-        # 2D matrix of zeros with shape voxels x timepoints
-        filt = np.zeros((np.prod(out_shape[0:-1]), nt))
-        sim = np.zeros_like(filt)
-        residuals = np.zeros_like(filt)
-
-        delta = np.zeros_like(filt)
-        eps = np.zeros_like(filt)
-        xshift = np.zeros_like(filt)
-        stdm = np.zeros(out_shape[0:-1])
-        stdp = np.zeros(out_shape[0:-1])
-        r2 = np.zeros_like(scales)
-
-        estimate = np.zeros_like(filt)
-
-        mag_data = np.array(mag_data)
-
-        # Create model
-        linearfit = odr.Model(_linear)
-
-        # Creates a noise mask that takes only those values greater than noise_lb
-        freqs = np.linspace(-1.0, 1.0, nt) / (2 * TR)
-        noise_mask = np.fft.fftshift(1.0 * (abs(freqs) > noise_lb))
-
-        # Estimates standard deviations of magnitude and phase
-        for i_x in range(mag_data.shape[0]):
-            temp = mag_data[i_x, :, :, :]
-            stdm[i_x, :, :] = np.std(np.fft.ifft(np.fft.fft(temp) * noise_mask), -1)
-            temp = phase_data[i_x, :, :, :]
-            stdp[i_x, :, :] = np.std(np.fft.ifft(np.fft.fft(temp) * noise_mask), -1)
-
-        # Reshape variables into a single column
-        # Reshapes variable intro 2D matrix of voxels x timepoints
-        mag_data = np.reshape(mag_data, (-1, nt))
-        phase_data = np.reshape(phase_data, (-1, nt))
-        # Reshapes variable intro array of length = number of voxels
-        stdm = np.reshape(stdm, (-1,))
-        stdp = np.reshape(stdp, (-1,))
-        mask_data = np.reshape(mask_data, (-1,))
-
-        for i_x in range(mag_data.shape[0]):
-            if mask_data[i_x]:
-                design = phase_data[i_x, :]
-                ests = [stdm[i_x] / stdp[i_x], 1.0]
-                mydata = odr.RealData(design, mag_data[i_x, :], sx=stdp[i_x], sy=stdm[i_x])
-                odr_obj = odr.ODR(mydata, linearfit, beta0=ests, maxit=600)
-                res = odr_obj.run()
-                est = res.y
-
-                r2[i_x] = 1.0 - (
-                    np.sum((mag_data[i_x, :] - est) ** 2) / np.sum((mag_data[i_x, :]) ** 2)
-                )
-
-                # take out scaled phase signal and re-mean may need correction
-                sim[i_x, :] = phase_data[i_x, :] * res.beta[0]
-                filt[i_x, :] = mag_data[i_x, :] - est
-                # estimate residuals
-                residuals[i_x, :] = np.sign(mag_data[i_x, :] - est) * (
-                    np.sum(res.delta**2, axis=0) + res.eps**2
-                )
-                # res.delta --> Array of estimated errors in input variables (same shape as i_x)
-                delta[i_x, :] = np.sum(res.delta, axis=0)
-                # res.eps --> Array of estimated errors in response variables (same shape as y)
-                eps[i_x, :] = res.eps
-                xshift[i_x, :] = np.sum(res.xplus, axis=0)
-                estimate[i_x, :] = res.y  # res.xplus --> Array of x + delta
-
-        # Save outputs
-        self._results['sim'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='sim_',
-            newpath=runtime.cwd,
-            use_ext=True,
+        skip_vols = self.inputs.skip_vols
+        cutoff = self.inputs.noise_filter if isdefined(self.inputs.noise_filter) else None
+        magnitude = mag_img.get_fdata(dtype=np.float32, caching='unchanged')
+        phase = phase_img.get_fdata(dtype=np.float32, caching='unchanged')[mask]
+        fitted, cutoff = phase_regression(
+            magnitude[mask][:, skip_vols:],
+            phase[:, skip_vols:],
+            t_r=self.inputs.TR,
+            cutoff=cutoff,
         )
-        out_img1 = nb.Nifti1Image(
-            np.reshape(sim, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img1, self._results['sim'])
+        LOGGER.info('Phase regression: noise was estimated above %.3f Hz.', cutoff)
 
-        self._results['filt'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='filt_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img2 = nb.Nifti1Image(
-            np.reshape(filt, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img2, self._results['filt'])
+        noise = np.zeros(mag_img.shape, dtype=np.float32)
+        noise[mask, skip_vols:] = fitted
 
-        self._results['residuals'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='residuals_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img3 = nb.Nifti1Image(
-            np.reshape(residuals, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img3, self._results['residuals'])
-
-        self._results['xres'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='xres_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img4 = nb.Nifti1Image(
-            np.reshape(delta, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img4, self._results['xres'])
-
-        self._results['yres'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='yres_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img5 = nb.Nifti1Image(
-            np.reshape(eps, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img5, self._results['yres'])
-
-        self._results['xplus'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='xplus_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img6 = nb.Nifti1Image(
-            np.reshape(xshift, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img6, self._results['xplus'])
-
-        # plot fit statistic info
-        self._results['stdp'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='stdp_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img7 = nb.Nifti1Image(
-            np.reshape(stdp, out_shape[0:-1]),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img7, self._results['stdp'])
-
-        self._results['stdm'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='stdm_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img8 = nb.Nifti1Image(
-            np.reshape(stdm, out_shape[0:-1]),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img8, self._results['stdm'])
-
-        self._results['r2'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='r2_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img9 = nb.Nifti1Image(
-            np.reshape(r2, out_shape[0:-1]),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img9, self._results['r2'])
-
-        self._results['estimate'] = fname_presuffix(
-            self.inputs.phase,
-            prefix='estimate_',
-            newpath=runtime.cwd,
-            use_ext=True,
-        )
-        out_img10 = nb.Nifti1Image(
-            np.reshape(estimate, out_shape),
-            affine=mask_img.affine,
-            header=mask_img.get_header(),
-        )
-        nb.save(out_img10, self._results['estimate'])
+        self._results['noise_filter'] = float(cutoff)
+        for name, data in (('denoised', magnitude - noise), ('noise', noise)):
+            self._results[name] = os.path.join(runtime.cwd, f'{name}.nii.gz')
+            _float_image(data, mag_img).to_filename(self._results[name])
 
         return runtime
-
-
-def _linear(beta, x):
-    f = beta[0] * x + beta[1]
-    return f

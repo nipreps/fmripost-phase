@@ -28,6 +28,7 @@ import nibabel as nb
 import numpy as np
 import pytest
 from fmripost.workflows.runs import estimate_datasink_mem_gb
+from nipype.interfaces.base import isdefined
 
 from fmripost_phase import config
 from fmripost_phase.utils.docs import mock_config
@@ -69,6 +70,7 @@ def phase_config(monkeypatch):
             'err_on_warn',
             'slice_time_ref',
             'regression_method',
+            'noise_filter',
             'delta_phase',
             'fqsm',
             'epi_qsm',
@@ -1175,17 +1177,27 @@ def test_aseg_transforms():
     assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None
 
 
-def test_init_phase_regression_wf_keeps_unwrapped_phase(phase_config):
-    """The unwrapped phase reaches detrending without a round trip that would wrap it."""
+@pytest.mark.parametrize('noise_filter', [None, 0.2])
+def test_init_phase_regression_wf(phase_config, noise_filter):
+    """The unwrapped phase is fitted without a round trip that would wrap it."""
     from fmripost_phase.workflows.regression import init_phase_regression_wf
 
+    phase_config.workflow.noise_filter = noise_filter
     wf = init_phase_regression_wf(
         '/data/sub-01_task-rest_part-mag_bold.nii.gz',
         {'RepetitionTime': 2.0},
+        skip_vols=3,
     )
-    assert _edges(wf)[('inputnode', 'detrend_phase')] == [('phase', 'phase')]
-    for node in ('convert_to_cartesian', 'apply_motion_correction', 'convert_to_polar'):
-        assert wf.get_node(node) is None
+    edges = _edges(wf)
+    assert ('phase', 'phase') in edges[('inputnode', 'odr_regression')]
+    # The denoised series is the residual, not the fit
+    assert set(edges[('odr_regression', 'outputnode')]) == {
+        ('denoised', 'denoised_magnitude'),
+        ('noise', 'phase'),
+    }
+    odr = wf.get_node('odr_regression')
+    assert odr.inputs.skip_vols == 3
+    assert isdefined(odr.inputs.noise_filter) is (noise_filter is not None)
 
 
 def test_run_echoes_selected_echo_order(tmp_path):

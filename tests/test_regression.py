@@ -1,0 +1,242 @@
+# emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
+# vi: set ft=python sts=4 ts=4 sw=4 et:
+#
+# Copyright 2026 The NiPreps Developers <nipreps@gmail.com>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# We support and encourage derived works from this project, please read
+# about our expectations at
+#
+#     https://www.nipreps.org/community/licensing/
+#
+"""Tests for phase regression."""
+
+import nibabel as nb
+import numpy as np
+import pytest
+
+from fmripost_phase.interfaces.regression import ODRFit
+from fmripost_phase.utils.regression import (
+    detrend,
+    estimate_noise_cutoff,
+    fit_odr,
+    noise_std,
+    phase_regression,
+)
+
+T_R = 0.8
+N_VOLS = 300
+
+
+def _series(seed=0, n_voxels=30):
+    """Magnitude and phase that share a slow signal, with noise in both."""
+    rng = np.random.default_rng(seed)
+    times = T_R * np.arange(N_VOLS)
+    shared = np.sin(2 * np.pi * 0.03 * times)
+    breathing = np.sin(2 * np.pi * 0.3 * times)
+    phase = (
+        2
+        + 0.2 * shared
+        + 0.05 * breathing
+        + 0.001 * times
+        + rng.normal(0, 0.02, (n_voxels, N_VOLS))
+    )
+    magnitude = 1000 + 30 * shared + 0.1 * times + rng.normal(0, 3, (n_voxels, N_VOLS))
+    return magnitude, phase, shared
+
+
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+def test_fit_odr_matches_scipy():
+    """The closed form gives the fit that scipy's iterations converge to."""
+    odr = pytest.importorskip('scipy.odr')
+    magnitude, phase, _ = _series(n_voxels=5)
+    # One voxel with a negative relation, and one without any
+    phase[1] *= -1
+    phase[2] = np.random.default_rng(1).normal(0, 0.1, N_VOLS)
+    magnitude, phase = detrend(magnitude, 1), detrend(phase, 1)
+    phase_std = noise_std(phase, T_R, 0.35)
+    magnitude_std = noise_std(magnitude, T_R, 0.35)
+    fitted = fit_odr(phase, magnitude, phase_std, magnitude_std)
+
+    for i_voxel in range(5):
+        data = odr.RealData(
+            phase[i_voxel],
+            magnitude[i_voxel],
+            sx=phase_std[i_voxel],
+            sy=magnitude_std[i_voxel],
+        )
+        model = odr.Model(lambda beta, x: beta[0] * x + beta[1])
+        start = [magnitude_std[i_voxel] / phase_std[i_voxel], 0.0]
+        result = odr.ODR(data, model, beta0=start, maxit=600).run()
+        np.testing.assert_allclose(fitted[i_voxel], result.y, atol=0.05)
+
+
+def test_phase_regression_removes_shared_signal():
+    """The shared signal is removed, with part of an unrelated one in the magnitude.
+
+    The fitted points are projections on the line. With the same signal-to-noise ratio
+    in both series, the line is at 45 degrees once they are divided by their noise,
+    so half of the signal unrelated to the phase is in the fit.
+    """
+    magnitude, phase, shared = _series()
+    unrelated = np.sin(2 * np.pi * 0.05 * T_R * np.arange(N_VOLS))
+    noise, cutoff = phase_regression(magnitude + 5 * unrelated, phase, T_R)
+    assert cutoff == pytest.approx(0.33)
+    denoised = detrend(magnitude + 5 * unrelated - noise, 3)
+    design = np.stack([shared, unrelated], axis=1)
+    betas = np.linalg.lstsq(design, denoised.T, rcond=None)[0].mean(axis=1)
+    assert abs(betas[0]) < 1.5
+    assert betas[1] == pytest.approx(2.5, abs=0.25)
+
+
+def test_phase_regression_invalid_voxels():
+    """Voxels without signal or with invalid values are left out."""
+    magnitude, phase, _ = _series(n_voxels=4)
+    magnitude[0] = 0
+    phase[1] = 0
+    phase[2, 5] = np.nan
+    noise, cutoff = phase_regression(magnitude, phase, T_R)
+    assert np.isfinite(cutoff)
+    assert not noise[:3].any()
+    assert noise[3].any()
+
+
+@pytest.mark.parametrize(
+    ('t_r', 'expected'),
+    [
+        (1.5, 0.3),  # At most 90% of the Nyquist frequency
+        (2.0, 0.15),  # Respiration cannot be resolved
+        (4.0, 0.1125),
+    ],
+)
+def test_estimate_noise_cutoff_long_tr(t_r, expected):
+    """Some frequencies are always left to estimate the noise from."""
+    phase = np.sin(2 * np.pi * 0.3 * t_r * np.arange(N_VOLS))[None]
+    cutoff = estimate_noise_cutoff(phase, t_r)
+    assert cutoff == pytest.approx(expected)
+    assert noise_std(phase, t_r, cutoff).shape == (1,)
+
+
+@pytest.mark.parametrize('n_vols', [4, 5, 6, 7, 9, 12])
+@pytest.mark.parametrize('t_r', [0.5, 1.0, 1.5, 1.7, 3.0])
+def test_estimate_noise_cutoff_short_series(n_vols, t_r):
+    """Short series have few frequencies, and at least one stays above the cutoff."""
+    for freq in np.fft.rfftfreq(n_vols, t_r)[1:]:
+        phase = np.cos(2 * np.pi * freq * t_r * np.arange(n_vols) + 0.3)[None]
+        cutoff = estimate_noise_cutoff(phase, t_r)
+        assert np.isfinite(noise_std(phase, t_r, cutoff)).all()
+
+
+@pytest.mark.parametrize('invalid', ['nan', 'constant'])
+def test_phase_regression_cutoff_from_valid_voxels(invalid):
+    """Voxels left out of the fit do not count for the respiration peak."""
+    magnitude, phase, _ = _series(n_voxels=14)
+    # Most voxels have another peak in the phase, but no valid magnitude
+    phase[5:] += np.sin(2 * np.pi * 0.45 * T_R * np.arange(N_VOLS))
+    if invalid == 'nan':
+        magnitude[5:, 3] = np.nan
+    else:
+        magnitude[5:] = 1234.5
+
+    noise, cutoff = phase_regression(magnitude, phase, T_R)
+    expected, expected_cutoff = phase_regression(magnitude[:5], phase[:5], T_R)
+    assert cutoff == expected_cutoff == pytest.approx(0.33)
+    np.testing.assert_array_equal(noise[:5], expected)
+    assert not noise[5:].any()
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('constant', ['phase', 'magnitude'])
+def test_phase_regression_constant_series(constant, dtype):
+    """Series without variation are left out, whatever the rounding errors of detrending."""
+    levels = np.array([0.1, 1.2345, 2.5, -3.1, 1234.5])[:, None]
+    # A trend does not count as variation, as detrending removes it
+    trend = levels * (1 + 0.01 * np.arange(N_VOLS))
+    flat = np.concatenate([np.repeat(levels, N_VOLS, axis=1), trend])
+    magnitude, phase, _ = _series(n_voxels=len(flat))
+    if constant == 'phase':
+        phase = flat
+    else:
+        magnitude = flat
+
+    noise, _ = phase_regression(magnitude.astype(dtype), phase.astype(dtype), T_R)
+    assert not noise.any()
+
+
+def test_noise_std_cutoff_above_nyquist():
+    """A cutoff that leaves no noise is an error."""
+    with pytest.raises(ValueError, match='leaves no frequencies'):
+        noise_std(np.ones((1, 10)), 2.0, 0.25)
+
+
+def test_detrend_too_short():
+    """Too few volumes to fit are an error."""
+    with pytest.raises(ValueError, match='too few'):
+        detrend(np.ones((1, 3)), 1)
+
+
+def _write(path, data):
+    nb.Nifti1Image(data, np.eye(4)).to_filename(path)
+    return str(path)
+
+
+def test_odrfit(tmp_path, monkeypatch):
+    """The outputs add up to the magnitude, unchanged where nothing was fitted."""
+    monkeypatch.chdir(tmp_path)
+    magnitude, phase, _ = _series(n_voxels=8)
+    magnitude = magnitude.reshape(2, 2, 2, N_VOLS).astype(np.float32)
+    magnitude[..., :2] += 500
+    mask = np.ones((2, 2, 2), dtype=np.uint8)
+    mask[0, 0, 0] = 0
+    interface = ODRFit(
+        magnitude=_write(tmp_path / 'mag.nii.gz', magnitude),
+        phase=_write(
+            tmp_path / 'phase.nii.gz',
+            phase.reshape(2, 2, 2, N_VOLS).astype(np.float32),
+        ),
+        mask=_write(tmp_path / 'mask.nii.gz', mask),
+        TR=T_R,
+        skip_vols=2,
+    )
+    outputs = interface.run().outputs
+    assert outputs.noise_filter == pytest.approx(0.33, abs=0.01)
+    denoised = nb.load(outputs.denoised).get_fdata()
+    noise = nb.load(outputs.noise).get_fdata()
+    np.testing.assert_allclose(denoised + noise, magnitude, atol=1e-3)
+    assert not noise[..., :2].any()
+    assert not noise[0, 0, 0].any()
+    fitted = mask > 0
+    assert (denoised[fitted][:, 2:].std(-1) < 0.5 * magnitude[fitted][:, 2:].std(-1)).all()
+    # The mean is kept
+    np.testing.assert_allclose(
+        denoised[..., 2:].mean(-1),
+        magnitude[..., 2:].mean(-1),
+        rtol=1e-4,
+    )
+
+    interface.inputs.noise_filter = 0.2
+    assert interface.run().outputs.noise_filter == 0.2
+
+
+def test_odrfit_shape_mismatch(tmp_path, monkeypatch):
+    """Series on different grids are an error."""
+    monkeypatch.chdir(tmp_path)
+    interface = ODRFit(
+        magnitude=_write(tmp_path / 'mag.nii.gz', np.ones((2, 2, 2, 20), dtype=np.float32)),
+        phase=_write(tmp_path / 'phase.nii.gz', np.ones((2, 2, 2, 19), dtype=np.float32)),
+        mask=_write(tmp_path / 'mask.nii.gz', np.ones((2, 2, 2), dtype=np.uint8)),
+        TR=T_R,
+    )
+    with pytest.raises(ValueError, match='same shape'):
+        interface.run()

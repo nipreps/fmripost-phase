@@ -620,7 +620,8 @@ class workflow(_Config):
     regression_method = None
     """Phase regression method to apply, if any."""
     noise_filter = None
-    """High-pass filter threshold for noise estimation in ODR phase regression."""
+    """Frequency (Hz) above which noise is estimated in ODR phase regression
+    (``None`` to estimate it from the respiration peak of the phase)."""
     retroicor = None
     """Apply RETROICOR denoising."""
     unwrap_phase = False

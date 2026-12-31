@@ -1078,6 +1078,9 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         phase_regression_wf = init_phase_regression_wf(
             name_source=bold_file,
             metadata=bold_metadata,
+            skip_vols=skip_vols,
+            # Measured peak: 2.6 times the file size, on a 96 x 96 x 64 x 300 series
+            mem_gb=mem_gb['filesize'] * 3,
         )
         workflow.connect([
             (inputnode, phase_regression_wf, [('bold_mask', 'inputnode.bold_mask')]),
@@ -1317,12 +1320,20 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             'Units': 'rad',
         },
         'phaseDenoised': {
-            'Description': 'Magnitude data denoised by regression of the phase data.',
+            'Description': (
+                'Magnitude data without the signal related to the unwrapped phase, fitted '
+                'in each voxel with orthogonal distance regression.'
+            ),
             'Units': 'arbitrary',
+            'SliceTimingCorrected': bool(stc.apply),
         },
         'phaseNoise': {
-            'Description': 'Phase-derived noise fitted to the magnitude data.',
+            'Description': (
+                'Signal related to the unwrapped phase that was removed from the magnitude '
+                'data, without its mean and slow trends, in the units of the magnitude.'
+            ),
             'Units': 'arbitrary',
+            'SliceTimingCorrected': bool(stc.apply),
         },
         'deltaPhase': {
             'Description': (
@@ -1389,8 +1400,8 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             sources += [*run_inputs.coreg_chain, *space_plan.anat_chain[0]]
 
         return {
-            **description,
             **sidecar_base,
+            **description,
             'Sources': [bids_uri(path, dataset_links) for path in sources],
         }
 
@@ -1713,6 +1724,11 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             laynii=[d for d in ('jolt', 'jump', 'laplacian') if getattr(config.workflow, d)],
             delta_phase=bool(config.workflow.delta_phase),
             n_echoes=n_echoes,
+            regression=(
+                {'noise_filter': config.workflow.noise_filter}
+                if config.workflow.regression_method
+                else None
+            ),
             qsm=(
                 {
                     'n_echoes': len(qsm['magnitude']),
@@ -2223,6 +2239,7 @@ def _run_description(
     delta_phase=False,
     qsm=None,
     n_echoes=1,
+    regression=None,
 ):
     """Methods boilerplate for the postprocessing of one run, in sections.
 
@@ -2232,6 +2249,8 @@ def _run_description(
     ``qsm`` describes the susceptibility maps, if any were reconstructed: a dictionary
     with ``n_echoes``, ``two_pass``, ``fqsm`` and ``epi_qsm``.
     ``n_echoes`` is the number of echoes of the run that were postprocessed.
+    ``regression`` describes the phase regression, if any: a dictionary with
+    ``noise_filter`` (Hz, or ``None`` if estimated from the phase).
     The output spaces are described by :func:`_outputs_description`.
 
     >>> text = _run_description(None, None, False, True, ['jolt'])
@@ -2267,6 +2286,12 @@ def _run_description(
     True
     >>> 'echoes' in se
     False
+    >>> reg = _run_description(None, None, False, True, [], regression={'noise_filter': None})
+    >>> 'orthogonal distance' in reg and 'respiration peak' in reg
+    True
+    >>> reg = _run_description(None, None, False, True, [], regression={'noise_filter': 0.2})
+    >>> 'above 0.2 Hz' in reg and 'respiration peak' not in reg
+    True
     """
     sections = []
 
@@ -2370,6 +2395,34 @@ also computed, to identify the voxels near wrapping or dominated by noise.""")
 
     if derived:
         sections.append(_section('Phase-derived maps', derived))
+
+    if regression:
+        cutoff = regression['noise_filter']
+        if cutoff is None:
+            cutoff_text = (
+                '1.1 times the respiration peak of the phase (the most common peak frequency\n'
+                'across brain voxels, from 0.25 Hz), or 0.15 Hz if the repetition time was too '
+                'long\nto resolve it, and at most 90% of the Nyquist frequency'
+            )
+        else:
+            cutoff_text = f'{cutoff:g} Hz'
+
+        sections.append(
+            _section(
+                'Phase regression',
+                [
+                    f"""\
+Signal from large veins was suppressed in the magnitude data by phase regression
+[@menon2002phase; @stanley2021phase].
+In each brain voxel, the magnitude and unwrapped phase were detrended with Legendre
+polynomials (of order 1 + the duration in seconds / 150, rounded), and a line was fitted
+to them with orthogonal distance regression.
+Their errors were weighted with the standard deviation of each series above {cutoff_text}.
+The fitted magnitude was subtracted from the magnitude data, which kept their mean and
+slow trends. Non-steady-state volumes were left out of the fit."""
+                ],
+            )
+        )
 
     if qsm:
         sections.append(_section('Quantitative susceptibility mapping', _qsm_description(**qsm)))
