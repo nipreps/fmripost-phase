@@ -418,3 +418,18 @@ def test_echo_idx(tmp_path):
     assert _parse(tmp_path, '--echo-idx', '2').echo_idx == 2
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--echo-idx', '0')
+
+
+def test_noise_filter(tmp_path):
+    """The noise cutoff is estimated from the phase, unless a frequency is given."""
+    parser = _build_parser()
+    args = [*_base_args(tmp_path), '--regression-method', 'odr']
+    assert parser.parse_args(args).noise_filter is None
+    assert parser.parse_args([*args, '--noise-filter', '0.2']).noise_filter == 0.2
+
+
+@pytest.mark.parametrize('value', ['0', '-0.1', 'inf', 'nan', 'auto'])
+def test_noise_filter_invalid(tmp_path, value):
+    """The noise cutoff must be a finite frequency above 0."""
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args([*_base_args(tmp_path), f'--noise-filter={value}'])

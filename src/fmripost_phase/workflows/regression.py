@@ -25,8 +25,14 @@
 from fmripost_phase import config
 
 
-def init_phase_regression_wf(name_source, metadata):
+def init_phase_regression_wf(name_source, metadata, skip_vols=0, mem_gb=1):
     """Build a workflow that denoises a BOLD series using phase regression.
+
+    The magnitude and unwrapped phase are detrended, and the phase is fitted to the
+    magnitude in each voxel with orthogonal distance regression, following
+    https://github.com/brettliem/phaseprep and
+    https://github.com/idevicente/Phase-based_denoising_pipeline.
+    See :func:`~fmripost_phase.utils.regression.phase_regression`.
 
     Parameters
     ----------
@@ -34,50 +40,30 @@ def init_phase_regression_wf(name_source, metadata):
         Path to the raw magnitude BOLD series file.
     metadata : dict
         Metadata dictionary from BIDS JSON file.
+    skip_vols : int
+        Number of non-steady-state volumes at the start of the series.
+        They are left out of the fit, and unchanged in the denoised series.
+    mem_gb : float
+        Estimated memory of the regression, in GB.
 
     Inputs
     ------
     magnitude : str
         Path to the magnitude BOLD series file after minimal preprocessing, in boldref space.
     phase : str
-        Path to the unwrapped phase BOLD series file, in radians.
+        Path to the unwrapped phase BOLD series file, in radians, in boldref space.
+        It is used as given: a round trip through real and imaginary parts would
+        wrap it again.
     bold_mask : str
         Path to the brain mask of the magnitude BOLD series in boldref space.
 
     Outputs
     -------
     denoised_magnitude : str
-        Path to the denoised magnitude BOLD series file.
+        Path to the magnitude BOLD series without the phase-related signal.
+        It keeps its mean and slow trends.
     phase : str
-        Path to the fitted phase regression confound file.
-
-    Notes
-    -----
-    1.  Remove non-steady-state volumes from phase data (identified from magnitude processing).
-    2.  Compute optimal order of Legendre polynomials.
-    3.  ~~Convert phase from arbitrary units to radians.~~
-    4.  ~~Resample the phase into boldref space through its real and imaginary parts.~~
-        Done before this workflow (``init_to_boldref_wf``).
-    5.  ~~Unwrap the phase in space and over time.~~
-        Done before this workflow (``init_unwrap_wf``). The phase is used as given: a
-        round trip through real and imaginary parts would wrap it again.
-    6.  Detrend the unwrapped phase data using the Legendre polynomial order determined previously.
-    7.  Apply brain mask from magnitude processing to phase data.
-    8.  ODR phase regression.
-
-        1.  Compute the power spectrum map of the phase data
-        2.  Find the time point index of the maximum frequency peak starting from the 93th time
-            point.
-        3.  Compute the value that happens the most in the previous map to find the time point
-            index of the respiration peak.
-        4.  Multiply this index by 1.1 to consider the subpeaks around the maximum peak.
-        5.  Convert it to frequencies (Hz) by multiplying it with the frequency value of the first
-            time point.
-        6.  Run the ODR regression.
-    9.  ~~Run standard GLM on phase-regressed magnitude data.~~
-
-        -   I'm not sure why the GLM is done separately from the phase regression.
-            Maybe because the phase regression requires ODR?
+        Path to the phase-related signal that was removed, in the units of the magnitude.
     """
     from nipype.interfaces import utility as niu
     from nipype.pipeline import engine as pe
@@ -89,69 +75,31 @@ def init_phase_regression_wf(name_source, metadata):
     workflow = Workflow(name=_get_wf_name(name_source, 'phase_regression'))
 
     inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'magnitude',
-                'phase',
-                'bold_mask',
-                'space',
-                'cohort',
-                'res',
-            ],
-        ),
+        niu.IdentityInterface(fields=['magnitude', 'phase', 'bold_mask']),
         name='inputnode',
     )
     outputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'denoised_magnitude',
-                'phase',
-            ],
-        ),
+        niu.IdentityInterface(fields=['denoised_magnitude', 'phase']),
         name='outputnode',
     )
 
-    # Compute optimal order of Legendre polynomials
-    determine_leg_order = pe.Node(
-        niu.IdentityInterface(fields=['phase']),
-        name='determine_leg_order',
-    )
-    workflow.connect([(inputnode, determine_leg_order, [('phase', 'phase')])])
-
-    # Detrend the unwrapped phase data using the Legendre polynomial order determined previously.
-    detrend_phase = pe.Node(
-        niu.IdentityInterface(fields=['phase', 'order']),
-        name='detrend_phase',
-    )
-    workflow.connect([
-        (determine_leg_order, detrend_phase, [('order', 'order')]),
-        (inputnode, detrend_phase, [('phase', 'phase')]),
-    ])  # fmt:skip
-
-    # Apply brain mask from magnitude processing to phase data.
-    apply_mask = pe.Node(
-        niu.IdentityInterface(fields=['phase', 'mask_file']),
-        name='apply_mask',
-    )
-    workflow.connect([
-        (inputnode, apply_mask, [('bold_mask', 'mask_file')]),
-        (detrend_phase, apply_mask, [('phase', 'phase')]),
-    ])  # fmt:skip
-
-    # ODR phase regression
     odr_regression = pe.Node(
-        ODRFit(TR=metadata['RepetitionTime'], noise_filter=config.workflow.noise_filter),
+        ODRFit(TR=metadata['RepetitionTime'], skip_vols=skip_vols),
         name='odr_regression',
+        mem_gb=mem_gb,
     )
+    if config.workflow.noise_filter is not None:
+        odr_regression.inputs.noise_filter = config.workflow.noise_filter
+
     workflow.connect([
         (inputnode, odr_regression, [
             ('magnitude', 'magnitude'),
+            ('phase', 'phase'),
             ('bold_mask', 'mask'),
         ]),
-        (apply_mask, odr_regression, [('phase', 'phase')]),
         (odr_regression, outputnode, [
-            ('sim', 'denoised_magnitude'),
-            ('estimate', 'phase'),
+            ('denoised', 'denoised_magnitude'),
+            ('noise', 'phase'),
         ]),
     ])  # fmt:skip
 

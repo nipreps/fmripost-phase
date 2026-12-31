@@ -91,6 +91,18 @@ def _build_parser(**kwargs):
 
         return value
 
+    def _positive_float(value, parser):
+        """Ensure an argument is a finite number above 0."""
+        try:
+            value = float(value)
+        except ValueError:
+            raise parser.error(f'Argument must be a number. Received {value}.') from None
+
+        if not 0 < value < float('inf'):
+            raise parser.error(f'Argument must be a finite number above 0. Received {value}.')
+
+        return value
+
     def _slice_time_ref(value, parser):
         """Parse a slice-time reference, as fMRIPrep's ``--slice-time-ref`` does."""
         value = {'start': 0, 'middle': 0.5}.get(value, value)
@@ -181,6 +193,7 @@ def _build_parser(**kwargs):
     PathExists = partial(_path_exists, parser=parser)
     IsFile = partial(_is_file, parser=parser)
     PositiveInt = partial(_min_one, parser=parser)
+    PositiveFloat = partial(_positive_float, parser=parser)
     NonNegativeInt = partial(_non_negative_int, parser=parser)
     BIDSFilter = partial(_bids_filter, parser=parser)
     SliceTimeRef = partial(_slice_time_ref, parser=parser)
@@ -319,14 +332,25 @@ def _build_parser(**kwargs):
         choices=['odr'],
         default=None,
         dest='regression_method',
-        help='Phase regression method to apply, if any.',
+        help=(
+            'Remove the signal related to the phase, attributed to large veins, from the '
+            'magnitude. "odr" fits the phase to the magnitude in each voxel with '
+            'orthogonal distance regression.'
+        ),
     )
     g_phase.add_argument(
         '--noise-filter',
         action='store',
-        default=0.01,
+        type=PositiveFloat,
+        default=None,
         dest='noise_filter',
-        help='High-pass filter threshold for noise estimation in ODR phase regression.',
+        metavar='HZ',
+        help=(
+            'With --regression-method odr, the frequency (in Hz) above which the magnitude '
+            'and phase are considered noise, to weight their errors in the fit '
+            '(default: 1.1 times the respiration peak of the phase, '
+            'or 0.15 if the TR is too long to find it).'
+        ),
     )
     g_phase.add_argument(
         '--gift-dimensionality',

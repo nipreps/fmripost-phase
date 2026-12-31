@@ -107,16 +107,16 @@ The phase is still unwrapped internally, for the confounds and phase regression
 (see :ref:`workflows_unwrap`).
 
 **Phase regression outputs**.
-Phase regression confounds are stored in the ``func/`` subfolder,
-if ``--regression-method`` is not set to ``none``::
+With ``--regression-method``, the results of the phase regression
+(see :ref:`workflows_regression`) are stored in the ``func/`` subfolder::
 
   sub-<label>/
     func/
-      # The phase denoised BOLD series
+      # The magnitude BOLD series without the phase-related signal
       <source_entities>_part-mag_desc-phaseDenoised_bold.nii.gz
       <source_entities>_part-mag_desc-phaseDenoised_bold.json
-      # Fitted phase time series from the phase regression
-      # This can be combined with other confounds for denoising
+      # The phase-related signal that was removed, in the units of the magnitude
+      # This can be used as a voxelwise confound with the original magnitude
       <source_entities>_part-phase_desc-phaseNoise_bold.nii.gz
       <source_entities>_part-phase_desc-phaseNoise_bold.json
 
