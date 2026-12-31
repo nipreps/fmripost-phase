@@ -186,6 +186,19 @@ def test_phase_to_radians_joint_scale(tmp_path):
         expected = np.exp(1j * data * 2 * np.pi / 4096)
         np.testing.assert_allclose(np.exp(1j * nb.load(path).get_fdata()), expected, atol=1e-5)
 
+    # 12-bit data stored as uint16, whose scale factor (from ds006185) rounds to just
+    # past -4096
+    stored = rng.integers(0, 65536, size=(4, 4, 4, 3)).astype(np.uint16)
+    stored.flat[:2] = (0, 65535)
+    img = nb.Nifti1Image(stored, np.eye(4))
+    img.header.set_slope_inter(-0.12497138977050781, 4094)
+    img.to_filename(paths[0])
+    scaled = np.asanyarray(nb.load(paths[0]).dataobj)
+    assert -4096.001 < scaled.min() < -4096
+    result = PhaseToRadians(in_files=paths[:1]).run(cwd=tmp_path)
+    out = nb.load(result.outputs.out_files[0]).get_fdata()
+    np.testing.assert_allclose(np.exp(1j * out), np.exp(1j * scaled * np.pi / 4096), atol=1e-5)
+
     # Phase in units that cannot be told
     nb.Nifti1Image(first.astype(np.float32) * 2.5, np.eye(4)).to_filename(paths[0])
     with pytest.raises(ValueError, match='Cannot tell the units'):
