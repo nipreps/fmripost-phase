@@ -35,4 +35,5 @@ Workflows
 ---------
 
 .. automodule:: fmripost_phase.workflows.base
+.. autofunction:: fmripost_phase.workflows.qc.init_phase_qc_wf
 .. automodule:: fmripost_phase.workflows.phase

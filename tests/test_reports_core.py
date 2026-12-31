@@ -143,6 +143,9 @@ def test_reports_spec_qsm():
         ]
         assert 'fQSMCarpetplot' in descs, spec
         assert 'EPIQSM' in descs, spec
+        # The figures of the phase quality control
+        for desc in ('tsnr', 'unwrapping', 'fieldDrift', 'phaseOutliers'):
+            assert desc in descs, (spec, desc)
 
 
 def test_generate_reports_session_label(tmp_path, monkeypatch):

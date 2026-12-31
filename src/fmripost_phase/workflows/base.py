@@ -943,6 +943,7 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
     from fmripost_phase.interfaces.qsm import MaskToRaw, QSMSeries, QSMTemporalMean
     from fmripost_phase.utils.bids import CARPET_TEMPLATE, bids_uri, collect_std2anat
     from fmripost_phase.workflows.confounds import init_bold_confs_wf, init_carpetplot_wf
+    from fmripost_phase.workflows.qc import init_phase_qc_wf
     from fmripost_phase.workflows.regression import init_phase_regression_wf
     from fmripost_phase.workflows.runs import space_slug, target_shape, warn_or_raise
 
@@ -1204,6 +1205,24 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             ('phase', 'inputnode.phase_native'),
         ]),
     ])  # fmt:skip
+
+    # Quality control of the phase and its unwrapping, for the report
+    phase_qc_wf = init_phase_qc_wf(
+        echo_time=bold_metadata['EchoTime'],
+        skip_vols=skip_vols,
+        mem_gb=mem_gb['filesize'],
+    )
+    workflow.connect([
+        (inputnode, phase_qc_wf, [
+            ('magnitude_boldref', 'inputnode.magnitude'),
+            ('phase_boldref', 'inputnode.phase'),
+            ('phase_unwrapped', 'inputnode.phase_unwrapped'),
+            ('bold_mask', 'inputnode.bold_mask'),
+            ('boldref', 'inputnode.boldref'),
+        ]),
+    ])  # fmt:skip
+    if run_inputs.confounds:
+        workflow.connect([(inputnode, phase_qc_wf, [('confounds', 'inputnode.confounds')])])
 
     ds_confounds = pe.Node(
         DerivativesDataSink(

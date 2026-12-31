@@ -16,6 +16,43 @@ sections:
       smooth, rising where the coil sensitivity falls, and the number of components
       should be small compared with the number of volumes. This figure is only produced
       with --thermal-denoise-method svht.
+  - bids: {datatype: figures, desc: tsnr, suffix: bold}
+    subtitle: Temporal SNR of the magnitude and phase
+    caption: The temporal signal-to-noise ratio (tSNR) of the magnitude (top) and the phase
+      (bottom), after linear detrending. Each has its own color scale. The tSNR of the magnitude is its
+      mean over its standard deviation. The mean of the phase is arbitrary, so its tSNR is
+      the inverse of its standard deviation, in radians. The two are equal if there is only
+      thermal noise. The phase is usually lower, as breathing, head motion and field changes
+      affect it more, most of all near the sinuses and the lungs, and at long echo times.
+  - bids: {datatype: figures, desc: unwrapping, suffix: bold}
+    subtitle: Phase quality and unwrapping
+    caption: Top, the phase derivative variance (Rodriguez et al., 2011), the local variance
+      of the in-plane phase differences, averaged over the volumes. It is low where the phase
+      is smooth and high where it is dominated by noise; the paper considers the phase to be
+      of good quality below 0.2. Middle, the wrap density, the fraction of the volumes in
+      which a wrap (a fringe line) of the phase before unwrapping lies next to the voxel.
+      Lines are wraps that stay in place, and broad bands are wraps that move over the run.
+      Bottom, the voxels of low confidence, whose unwrapping is doubtful in more than 10% of
+      the volumes, because the unwrapped phase still changes by more than pi to a neighbor or
+      from the previous volume. They are expected at the edge of the brain and near the
+      sinuses and ear canals; elsewhere, they suggest that the unwrapping failed.
+  - bids: {datatype: figures, desc: fieldDrift, suffix: bold}
+    subtitle: Field drift
+    caption: The linear trend of the unwrapped phase over the run, converted to the change of
+      the magnetic field from the first to the last steady-state volume, in Hz. A uniform or
+      smooth drift is common, as the scanner heats up or the head moves slowly. The sign
+      depends on the phase convention of the scanner. The voxels of low confidence in the
+      unwrapping figure are left out, as their trend is mostly noise.
+  - bids: {datatype: figures, desc: phaseOutliers, suffix: bold}
+    subtitle: Phase outliers and field changes over time
+    caption: From the top - the percentage of the brain mask that is an outlier in each volume,
+      in the phase and in the magnitude (further from the median over time of the detrended
+      voxel than expected in Gaussian noise, as in AFNI's 3dToutcount); the percentage of the
+      brain mask whose unwrapping is doubtful in each volume; the median change of the
+      magnetic field, relative to its mean over the run; and the framewise displacement
+      from fMRIPrep's confounds. A volume with many phase outliers and few magnitude outliers
+      suggests a field change, such as a deep breath, rather than head motion.
+      The non-steady-state volumes are shaded, and left out.
   - bids: {datatype: figures, desc: rois, suffix: bold}
     subtitle: Brain mask and HighCor regions of interest
     caption: The HighCor voxels (cyan, filled) are the 2% of the brain-mask voxels (red
