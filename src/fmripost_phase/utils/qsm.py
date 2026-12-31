@@ -587,7 +587,7 @@ def phase_scale(*echoes):
     - data within [-4096, 4095] are the 12-bit encoding of [-pi, pi) (Siemens), scaled
       by pi / 4096, if every echo is integers or spans more than half of that range.
       Data stored with a NIfTI scale factor are not integers, but still span the range
-      (data in radians or degrees cannot).
+      (data in radians or degrees cannot), and may pass its limits by float rounding.
 
     The phase only enters as an angle, so an offset of 2 pi does not matter.
 
@@ -686,7 +686,10 @@ def phase_scale_from_summaries(summaries):
     if low >= 0 and high <= 4095 and high - low > 2048 and twelve_bit:
         return 2 * np.pi / 4096
 
-    if low >= -4096 and high <= 4095 and twelve_bit:
+    # A NIfTI scale factor is stored as float32, so the scaled data can round to just past
+    # the limits. The integers above need no tolerance.
+    tolerance = 0.01
+    if low >= -4096 - tolerance and high <= 4095 + tolerance and twelve_bit:
         return np.pi / 4096
 
     raise ValueError(

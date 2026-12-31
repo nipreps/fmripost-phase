@@ -477,6 +477,16 @@ def test_phase_to_radians():
         # Beyond the 12-bit range
         phase_scale(np.array([-4096, 4096]))
 
+    # The scale factor of ds006185 (float32 in the header) takes the largest stored value
+    # just past -4096, by rounding
+    rounded = np.array([0, 30000, 65535]) * -0.12497138977050781 + 4094
+    assert rounded.min() < -4096
+    assert phase_scale(rounded) == np.pi / 4096
+    assert phase_scale(-rounded - 1) == np.pi / 4096
+    with pytest.raises(ValueError, match='Cannot tell the units'):
+        # Further beyond the range than rounding explains
+        phase_scale(np.array([-4096.1, 0.5, 4094.0]))
+
     # Unsigned 12-bit integers cover the whole circle, decided from every echo together
     assert phase_scale(np.array([0, 4095])) == 2 * np.pi / 4096
     assert phase_scale(np.array([100, 1500]), np.array([0, 4000])) == 2 * np.pi / 4096
