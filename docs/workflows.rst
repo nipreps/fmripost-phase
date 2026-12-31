@@ -151,6 +151,46 @@ Writing out the unwrapped phase (``--unwrap``) is not implemented yet, and the w
 stops with an error if it is requested.
 
 
+.. _workflows_phase_qc:
+
+*********************
+Phase Quality Control
+*********************
+
+The report shows the quality of the phase of each echo, and of its unwrapping
+(see :ref:`phase_qc_reports`).
+The metrics are computed in the BOLD reference space, within fMRIPrep's brain mask,
+without the non-steady-state volumes:
+
+- **Temporal SNR**. The tSNR of the magnitude is its mean over its standard deviation.
+  The mean of the phase is arbitrary, so the tSNR of the phase is the inverse of its
+  standard deviation, in radians. With thermal noise only, the standard deviation of the
+  phase is the inverse of the SNR of the magnitude, so the two maps can be compared.
+  Both series are linearly detrended, and the magnitude is not slice-timing corrected.
+- **Phase derivative variance**, the phase quality map of `Rodriguez et al. (2011)
+  <https://doi.org/10.1007/s11265-010-0536-z>`_: the variance of the wrapped phase
+  differences along each in-plane axis, in the 3 x 3 voxels around each voxel, summed over
+  the two axes and averaged over the volumes.
+- **Wrap density**: the fraction of the volumes in which the phase, before unwrapping,
+  differs by more than π between the voxel and one of its 6 neighbors.
+- **Doubtful unwrapping**: a voxel is doubtful in a volume if, after unwrapping, it still
+  differs by more than π from one of its 6 neighbors, or from the previous volume.
+  Low-confidence voxels are doubtful in more than 10% of the volumes.
+  This test is the same for ROMEO and warpkit: ROMEO's own quality map only describes
+  one volume of a series, and warpkit does not write one. It cannot find a whole
+  region that is off by 2π in every volume, except at its edges.
+- **Field drift**: the linear trend of the phase over the run, divided by 2π and by the
+  echo time. The map leaves out the low-confidence voxels.
+- **Outliers**: the voxels of each volume that are further from their median over time
+  than a multiple of their median absolute deviation, after linear detrending.
+  The multiple depends on the number of volumes, as in AFNI's ``3dToutcount``.
+
+For the temporal SNR, the field drift and the outliers, the phase of each voxel is
+first unwrapped in time, so that unwrapping errors only count as doubtful unwrapping.
+These metrics are only shown in the report: they are neither written as derivatives nor
+added to the confounds.
+
+
 **********************************
 Resampling to BOLD Reference Space
 **********************************

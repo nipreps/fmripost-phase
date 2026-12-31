@@ -58,6 +58,21 @@ Visual Reports
 written to ``<output dir>/fmripost_phase/sub-<label>.html``.
 These reports provide a quick way to make visual inspection of the results easy.
 
+.. _phase_qc_reports:
+
+**Phase quality control**.
+Four figures per run (per echo, for multi-echo runs) show the quality of the phase data:
+
+- ``desc-tsnr``: the temporal SNR of the magnitude and of the phase.
+- ``desc-unwrapping``: the phase quality, the density of the phase wraps, and the voxels
+  where the unwrapping is doubtful.
+- ``desc-fieldDrift``: the linear drift of the magnetic field over the run, in Hz.
+- ``desc-phaseOutliers``: for each volume, the percentage of outlier voxels in the phase
+  and magnitude, the percentage of voxels whose unwrapping is doubtful, the median field
+  change, and the framewise displacement.
+
+See :ref:`workflows_phase_qc` for how they are computed.
+
 
 Derivatives of *fMRIPost-Phase* (denoised data)
 -----------------------------------------------
