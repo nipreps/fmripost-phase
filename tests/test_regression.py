@@ -25,12 +25,14 @@
 import nibabel as nb
 import numpy as np
 import pytest
+from nipype.interfaces.base import isdefined
 
-from fmripost_phase.interfaces.regression import ODRFit
+from fmripost_phase.interfaces.regression import PhaseRegression
 from fmripost_phase.utils.regression import (
     detrend,
     estimate_noise_cutoff,
     fit_odr,
+    fit_ols,
     noise_std,
     phase_regression,
 )
@@ -82,7 +84,69 @@ def test_fit_odr_matches_scipy():
         np.testing.assert_allclose(fitted[i_voxel], result.y, atol=0.05)
 
 
-def test_phase_regression_removes_shared_signal():
+def test_fit_ols_matches_lstsq():
+    """Each voxel gets its own least-squares slope, also if it is negative."""
+    magnitude, phase, _ = _series(n_voxels=3)
+    phase[1] *= -1
+    magnitude, phase = detrend(magnitude, 1), detrend(phase, 1)
+    fitted = fit_ols(phase, magnitude)
+    for i_voxel in range(3):
+        slope = np.linalg.lstsq(phase[i_voxel, :, None], magnitude[i_voxel], rcond=None)[0]
+        np.testing.assert_allclose(fitted[i_voxel], slope * phase[i_voxel])
+
+
+def _unrelated_kept(magnitude, phase, shared, method):
+    """Betas of the shared and an unrelated signal (of size 5) in the denoised magnitude."""
+    unrelated = np.sin(2 * np.pi * 0.05 * T_R * np.arange(N_VOLS))
+    magnitude = magnitude + 5 * unrelated
+    noise, cutoff = phase_regression(magnitude, phase, T_R, method=method)
+    design = np.stack([shared, unrelated], axis=1)
+    denoised = detrend(magnitude - noise, 3)
+    return np.linalg.lstsq(design, denoised.T, rcond=None)[0].mean(axis=1), cutoff
+
+
+def test_phase_regression_ols():
+    """Ordinary least squares removes the shared signal, and keeps the unrelated one.
+
+    Noise in the phase leaves the share of the shared signal that it has in the variance
+    of the phase.
+    """
+    magnitude, phase, shared = _series()
+    betas, cutoff = _unrelated_kept(magnitude, phase, shared, 'ols')
+    assert cutoff is None
+    # Variance of the phase: 0.2**2 / 2 shared, 0.05**2 / 2 breathing and 0.02**2 noise
+    other = 0.05**2 / 2 + 0.02**2
+    assert betas[0] == pytest.approx(30 * other / (other + 0.2**2 / 2), abs=0.5)
+    assert betas[1] == pytest.approx(5, abs=0.25)
+
+
+@pytest.mark.parametrize('noise', [0.02, 1.0])
+def test_phase_regression_ols_keeps_unrelated_magnitude(noise):
+    """A phase without any relation to the magnitude removes almost nothing.
+
+    Orthogonal distance regression removes most of the magnitude there.
+    """
+    magnitude, _, _ = _series()
+    phase = np.random.default_rng(3).normal(0, noise, magnitude.shape)
+    variance = detrend(magnitude, 3).var(-1)
+    removed = {
+        method: np.median(
+            phase_regression(magnitude, phase, T_R, method=method)[0].var(-1) / variance
+        )
+        for method in ('ols', 'odr')
+    }
+    assert removed['ols'] < 0.02
+    assert removed['odr'] > 0.9
+
+
+def test_phase_regression_unknown_method():
+    """Only the two methods are accepted."""
+    magnitude, phase, _ = _series(n_voxels=2)
+    with pytest.raises(ValueError, match='Unknown phase regression method'):
+        phase_regression(magnitude, phase, T_R, method='tls')
+
+
+def test_phase_regression_odr():
     """The shared signal is removed, with part of an unrelated one in the magnitude.
 
     The fitted points are projections on the line. With the same signal-to-noise ratio
@@ -90,24 +154,21 @@ def test_phase_regression_removes_shared_signal():
     so half of the signal unrelated to the phase is in the fit.
     """
     magnitude, phase, shared = _series()
-    unrelated = np.sin(2 * np.pi * 0.05 * T_R * np.arange(N_VOLS))
-    noise, cutoff = phase_regression(magnitude + 5 * unrelated, phase, T_R)
+    betas, cutoff = _unrelated_kept(magnitude, phase, shared, 'odr')
     assert cutoff == pytest.approx(0.33)
-    denoised = detrend(magnitude + 5 * unrelated - noise, 3)
-    design = np.stack([shared, unrelated], axis=1)
-    betas = np.linalg.lstsq(design, denoised.T, rcond=None)[0].mean(axis=1)
     assert abs(betas[0]) < 1.5
     assert betas[1] == pytest.approx(2.5, abs=0.25)
 
 
-def test_phase_regression_invalid_voxels():
+@pytest.mark.parametrize('method', ['ols', 'odr'])
+def test_phase_regression_invalid_voxels(method):
     """Voxels without signal or with invalid values are left out."""
     magnitude, phase, _ = _series(n_voxels=4)
     magnitude[0] = 0
     phase[1] = 0
     phase[2, 5] = np.nan
-    noise, cutoff = phase_regression(magnitude, phase, T_R)
-    assert np.isfinite(cutoff)
+    noise, cutoff = phase_regression(magnitude, phase, T_R, method=method)
+    assert cutoff is None if method == 'ols' else np.isfinite(cutoff)
     assert not noise[:3].any()
     assert noise[3].any()
 
@@ -149,8 +210,8 @@ def test_phase_regression_cutoff_from_valid_voxels(invalid):
     else:
         magnitude[5:] = 1234.5
 
-    noise, cutoff = phase_regression(magnitude, phase, T_R)
-    expected, expected_cutoff = phase_regression(magnitude[:5], phase[:5], T_R)
+    noise, cutoff = phase_regression(magnitude, phase, T_R, method='odr')
+    expected, expected_cutoff = phase_regression(magnitude[:5], phase[:5], T_R, method='odr')
     assert cutoff == expected_cutoff == pytest.approx(0.33)
     np.testing.assert_array_equal(noise[:5], expected)
     assert not noise[5:].any()
@@ -159,16 +220,19 @@ def test_phase_regression_cutoff_from_valid_voxels(invalid):
 def test_phase_regression_no_valid_voxels():
     """Nothing is removed if no voxel can be fitted."""
     magnitude, phase, _ = _series(n_voxels=3)
-    noise, cutoff = phase_regression(magnitude, np.zeros_like(phase), T_R)
+    noise, cutoff = phase_regression(magnitude, np.zeros_like(phase), T_R, method='odr')
     assert cutoff == 0.15
     assert not noise.any()
-    # The fit itself also accepts voxels without noise
+    assert not phase_regression(magnitude, np.zeros_like(phase), T_R, method='ols')[0].any()
+    # The fits themselves also accept voxels without signal or noise
+    assert not fit_ols(np.zeros_like(phase), magnitude).any()
     assert not fit_odr(phase, magnitude, np.zeros(3), np.ones(3)).any()
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('constant', ['phase', 'magnitude'])
-def test_phase_regression_constant_series(constant, dtype):
+@pytest.mark.parametrize('method', ['ols', 'odr'])
+def test_phase_regression_constant_series(method, constant, dtype):
     """Series without variation are left out, whatever the rounding errors of detrending."""
     levels = np.array([0.1, 1.2345, 2.5, -3.1, 1234.5])[:, None]
     # A trend does not count as variation, as detrending removes it
@@ -180,7 +244,12 @@ def test_phase_regression_constant_series(constant, dtype):
     else:
         magnitude = flat
 
-    noise, _ = phase_regression(magnitude.astype(dtype), phase.astype(dtype), T_R)
+    noise, _ = phase_regression(
+        magnitude.astype(dtype),
+        phase.astype(dtype),
+        T_R,
+        method=method,
+    )
     assert not noise.any()
 
 
@@ -201,7 +270,8 @@ def _write(path, data):
     return str(path)
 
 
-def test_odrfit(tmp_path, monkeypatch):
+@pytest.mark.parametrize('method', ['ols', 'odr'])
+def test_phase_regression_interface(tmp_path, monkeypatch, method):
     """The outputs add up to the magnitude, unchanged where nothing was fitted."""
     monkeypatch.chdir(tmp_path)
     magnitude, phase, _ = _series(n_voxels=8)
@@ -209,18 +279,23 @@ def test_odrfit(tmp_path, monkeypatch):
     magnitude[..., :2] += 500
     mask = np.ones((2, 2, 2), dtype=np.uint8)
     mask[0, 0, 0] = 0
-    interface = ODRFit(
+    interface = PhaseRegression(
         magnitude=_write(tmp_path / 'mag.nii.gz', magnitude),
         phase=_write(
             tmp_path / 'phase.nii.gz',
             phase.reshape(2, 2, 2, N_VOLS).astype(np.float32),
         ),
         mask=_write(tmp_path / 'mask.nii.gz', mask),
+        method=method,
         TR=T_R,
         skip_vols=2,
     )
     outputs = interface.run().outputs
-    assert outputs.noise_filter == pytest.approx(0.33, abs=0.01)
+    if method == 'odr':
+        assert outputs.noise_filter == pytest.approx(0.33, abs=0.01)
+    else:
+        assert not isdefined(outputs.noise_filter)
+
     denoised = nb.load(outputs.denoised).get_fdata()
     noise = nb.load(outputs.noise).get_fdata()
     np.testing.assert_allclose(denoised + noise, magnitude, atol=1e-3)
@@ -235,8 +310,9 @@ def test_odrfit(tmp_path, monkeypatch):
         rtol=1e-4,
     )
 
-    interface.inputs.noise_filter = 0.2
-    assert interface.run().outputs.noise_filter == 0.2
+    if method == 'odr':
+        interface.inputs.noise_filter = 0.2
+        assert interface.run().outputs.noise_filter == 0.2
 
 
 @pytest.mark.parametrize(
@@ -247,10 +323,10 @@ def test_odrfit(tmp_path, monkeypatch):
         ((2, 2, 2, 20), np.zeros((2, 2, 2)), 'is empty'),
     ],
 )
-def test_odrfit_invalid_inputs(tmp_path, monkeypatch, phase_shape, mask, message):
+def test_phase_regression_interface_invalid(tmp_path, monkeypatch, phase_shape, mask, message):
     """Images on different grids, and an empty mask, are errors."""
     monkeypatch.chdir(tmp_path)
-    interface = ODRFit(
+    interface = PhaseRegression(
         magnitude=_write(tmp_path / 'mag.nii.gz', np.ones((2, 2, 2, 20), dtype=np.float32)),
         phase=_write(tmp_path / 'phase.nii.gz', np.ones(phase_shape, dtype=np.float32)),
         mask=_write(tmp_path / 'mask.nii.gz', mask.astype(np.uint8)),

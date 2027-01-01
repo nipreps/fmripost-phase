@@ -213,13 +213,51 @@ def fit_odr(phase, magnitude, phase_std, magnitude_std):
     return fitted
 
 
-def phase_regression(magnitude, phase, t_r, cutoff=None):
+def fit_ols(phase, magnitude):
+    """Fit magnitude = slope * phase in each voxel, with ordinary least squares.
+
+    The fitted signal is the phase, scaled, so no magnitude signal unrelated to the phase
+    is in it. Noise in the phase that is unrelated to the magnitude makes the slope
+    smaller, by its share of the variance of the phase, so part of the related signal is
+    not fitted.
+
+    Parameters
+    ----------
+    phase, magnitude : :obj:`numpy.ndarray`
+        Series with zero mean, voxels by volumes.
+
+    Returns
+    -------
+    fitted : :obj:`numpy.ndarray`
+        Fitted magnitude, voxels by volumes. It is 0 in the voxels with a phase of 0, or
+        with values that are not finite.
+
+    Examples
+    --------
+    >>> phase = np.array([[-1.0, 0.0, 1.0], [0.0, 0.0, 0.0]])
+    >>> magnitude = np.array([[-20.0, 10.0, 10.0], [-1.0, 0.0, 1.0]])
+    >>> fit_ols(phase, magnitude).tolist()
+    [[-15.0, 0.0, 15.0], [0.0, 0.0, 0.0]]
+
+    """
+    valid = np.isfinite(phase).all(axis=-1) & np.isfinite(magnitude).all(axis=-1)
+    valid &= phase.any(axis=-1)
+    fitted = np.zeros_like(magnitude)
+    x, y = phase[valid], magnitude[valid]
+    slope = np.sum(x * y, axis=-1) / np.sum(x**2, axis=-1)
+    fitted[valid] = slope[:, None] * x
+    return fitted
+
+
+def phase_regression(magnitude, phase, t_r, method='ols', cutoff=None):
     """Estimate the phase-related signal of the magnitude.
 
-    Both series are detrended (:func:`detrend_order`), the standard deviation of their
-    noise is measured above ``cutoff``, and the phase is fitted to the magnitude
-    (:func:`fit_odr`). Voxels where either series has values that are not finite, or does
-    not vary around its trend, are left out, also of the estimation of the cutoff.
+    Both series are detrended (:func:`detrend_order`), and the phase is fitted to the
+    magnitude with ordinary least squares (:func:`fit_ols`) or orthogonal distance
+    regression (:func:`fit_odr`). The latter weights the errors of both series with the
+    standard deviation of their noise, measured above ``cutoff``.
+    Voxels where either series has values that are not finite, or does not vary around its
+    trend, are left out, also of the estimation of the cutoff.
 
     Parameters
     ----------
@@ -228,18 +266,23 @@ def phase_regression(magnitude, phase, t_r, cutoff=None):
         non-steady-state volumes.
     t_r : :obj:`float`
         Repetition time, in seconds.
+    method : {'ols', 'odr'}
+        Ordinary least squares, or orthogonal distance regression.
     cutoff : :obj:`float`, optional
-        Frequency (Hz) above which the series are considered noise. By default, it is
-        estimated with :func:`estimate_noise_cutoff`.
+        Frequency (Hz) above which the series are considered noise, only used by ``'odr'``.
+        By default, it is estimated with :func:`estimate_noise_cutoff`.
 
     Returns
     -------
     noise : :obj:`numpy.ndarray`
         Phase-related signal of the magnitude, without a mean or slow trends, as float32.
-    cutoff : :obj:`float`
-        The cutoff used, in Hz.
+    cutoff : :obj:`float` or None
+        The cutoff used, in Hz, or ``None`` with ``'ols'``.
 
     """
+    if method not in ('ols', 'odr'):
+        raise ValueError(f'Unknown phase regression method: {method!r}.')
+
     order = detrend_order(magnitude.shape[-1], t_r)
     detrended_phase = detrend(phase, order)
     valid = _varies(phase, detrended_phase)
@@ -251,19 +294,24 @@ def phase_regression(magnitude, phase, t_r, cutoff=None):
     if voxels.size < valid.size:
         detrended_phase = detrended_phase[voxels]
 
-    if cutoff is None:
+    if method == 'ols':
+        cutoff = None
+    elif cutoff is None:
         cutoff = estimate_noise_cutoff(detrended_phase, t_r)
 
     noise = np.zeros(magnitude.shape, dtype=np.float32)
     for chunk in _chunks(voxels.size):
         chunk_mag = detrend(magnitude[voxels[chunk]].astype(np.float64), order)
         chunk_phase = detrended_phase[chunk]
-        noise[voxels[chunk]] = fit_odr(
-            chunk_phase,
-            chunk_mag,
-            noise_std(chunk_phase, t_r, cutoff),
-            noise_std(chunk_mag, t_r, cutoff),
-        )
+        if method == 'ols':
+            noise[voxels[chunk]] = fit_ols(chunk_phase, chunk_mag)
+        else:
+            noise[voxels[chunk]] = fit_odr(
+                chunk_phase,
+                chunk_mag,
+                noise_std(chunk_phase, t_r, cutoff),
+                noise_std(chunk_mag, t_r, cutoff),
+            )
 
     return noise, cutoff
 

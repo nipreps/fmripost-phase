@@ -29,7 +29,8 @@ def init_phase_regression_wf(name_source, metadata, skip_vols=0, mem_gb=1):
     """Build a workflow that denoises a BOLD series using phase regression.
 
     The magnitude and unwrapped phase are detrended, and the phase is fitted to the
-    magnitude in each voxel with orthogonal distance regression, following
+    magnitude in each voxel with ordinary least squares or orthogonal distance regression
+    (``config.workflow.regression_method``). The latter follows
     https://github.com/brettliem/phaseprep and
     https://github.com/idevicente/Phase-based_denoising_pipeline.
     See :func:`~fmripost_phase.utils.regression.phase_regression`.
@@ -69,7 +70,7 @@ def init_phase_regression_wf(name_source, metadata, skip_vols=0, mem_gb=1):
     from nipype.pipeline import engine as pe
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_phase.interfaces.regression import ODRFit
+    from fmripost_phase.interfaces.regression import PhaseRegression
     from fmripost_phase.utils.utils import _get_wf_name
 
     workflow = Workflow(name=_get_wf_name(name_source, 'phase_regression'))
@@ -83,21 +84,25 @@ def init_phase_regression_wf(name_source, metadata, skip_vols=0, mem_gb=1):
         name='outputnode',
     )
 
-    odr_regression = pe.Node(
-        ODRFit(TR=metadata['RepetitionTime'], skip_vols=skip_vols),
-        name='odr_regression',
+    fit_phase = pe.Node(
+        PhaseRegression(
+            method=config.workflow.regression_method,
+            TR=metadata['RepetitionTime'],
+            skip_vols=skip_vols,
+        ),
+        name='fit_phase',
         mem_gb=mem_gb,
     )
     if config.workflow.noise_filter is not None:
-        odr_regression.inputs.noise_filter = config.workflow.noise_filter
+        fit_phase.inputs.noise_filter = config.workflow.noise_filter
 
     workflow.connect([
-        (inputnode, odr_regression, [
+        (inputnode, fit_phase, [
             ('magnitude', 'magnitude'),
             ('phase', 'phase'),
             ('bold_mask', 'mask'),
         ]),
-        (odr_regression, outputnode, [
+        (fit_phase, outputnode, [
             ('denoised', 'denoised_magnitude'),
             ('noise', 'phase'),
         ]),

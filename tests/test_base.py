@@ -1287,11 +1287,35 @@ def test_aseg_transforms():
     assert _aseg_transforms(func, SimpleNamespace(anat={'aseg': 'x'}, coreg_chain=None)) is None
 
 
-@pytest.mark.parametrize('noise_filter', [None, 0.2])
-def test_init_phase_regression_wf(phase_config, noise_filter):
+@pytest.mark.parametrize(
+    ('method', 'used', 'other'),
+    [
+        ('ols', 'ordinary least squares', 'orthogonal distance regression'),
+        ('odr', 'orthogonal distance regression', 'ordinary least squares'),
+    ],
+)
+def test_regression_method_described(phase_config, method, used, other):
+    """The methods text and the sidecar name the regression that was run."""
+    phase_config.workflow.regression_method = method
+    run_wf = _post(_run_wf(_bold_file()), _bold_file())
+    assert run_wf.get_node('fit_phase') or any(
+        name.endswith('.fit_phase') for name in run_wf.list_node_names()
+    )
+    sidecar = run_wf.get_node('ds_microvascular_func').inputs.meta_dict['Description']
+    for text in (run_wf.__desc__, sidecar):
+        assert used in text
+        assert other not in text
+
+
+@pytest.mark.parametrize(
+    ('method', 'noise_filter'),
+    [('ols', None), ('odr', None), ('odr', 0.2)],
+)
+def test_init_phase_regression_wf(phase_config, method, noise_filter):
     """The unwrapped phase is fitted without a round trip that would wrap it."""
     from fmripost_phase.workflows.regression import init_phase_regression_wf
 
+    phase_config.workflow.regression_method = method
     phase_config.workflow.noise_filter = noise_filter
     wf = init_phase_regression_wf(
         '/data/sub-01_task-rest_part-mag_bold.nii.gz',
@@ -1299,15 +1323,16 @@ def test_init_phase_regression_wf(phase_config, noise_filter):
         skip_vols=3,
     )
     edges = _edges(wf)
-    assert ('phase', 'phase') in edges[('inputnode', 'odr_regression')]
+    assert ('phase', 'phase') in edges[('inputnode', 'fit_phase')]
     # The denoised series is the residual, not the fit
-    assert set(edges[('odr_regression', 'outputnode')]) == {
+    assert set(edges[('fit_phase', 'outputnode')]) == {
         ('denoised', 'denoised_magnitude'),
         ('noise', 'phase'),
     }
-    odr = wf.get_node('odr_regression')
-    assert odr.inputs.skip_vols == 3
-    assert isdefined(odr.inputs.noise_filter) is (noise_filter is not None)
+    fit = wf.get_node('fit_phase')
+    assert fit.inputs.method == method
+    assert fit.inputs.skip_vols == 3
+    assert isdefined(fit.inputs.noise_filter) is (noise_filter is not None)
 
 
 def test_run_echoes_selected_echo_order(tmp_path):

@@ -414,16 +414,27 @@ RETROICOR
 Phase Regression
 ****************
 
-With ``--regression-method odr``, the signal of the magnitude that is linearly related to
+With ``--regression-method``, the signal of the magnitude that is linearly related to
 the phase is removed.
 Large, oriented veins change both the magnitude and the phase, while the randomly
 oriented capillaries change the magnitude only, so this suppresses the signal of large
 veins (Menon, 2002, doi:10.1002/mrm.10041; Stanley et al., 2021,
 doi:10.1016/j.neuroimage.2020.117631), along with motion and breathing effects that both
 series share.
-The steps follow `phaseprep <https://github.com/brettliem/phaseprep>`__ and the
-`phase-based denoising pipeline
-<https://github.com/idevicente/Phase-based_denoising_pipeline>`__.
+There are two methods to fit the phase to the magnitude:
+
+- ``ols`` (recommended): ordinary least squares.
+  The fitted signal is the phase, scaled, so magnitude signal that is unrelated to the
+  phase is kept.
+  Where the phase is noisy, part of the signal of veins is kept too.
+- ``odr``: orthogonal distance regression, which allows for noise in the phase, so it
+  removes more of the signal of veins.
+  It also removes magnitude signal that is unrelated to the phase, which can be nearly all
+  of it (see the warning below).
+  The steps follow `phaseprep <https://github.com/brettliem/phaseprep>`__ and the
+  `phase-based denoising pipeline
+  <https://github.com/idevicente/Phase-based_denoising_pipeline>`__.
+
 In the BOLD reference space, for each echo and each voxel of fMRIPrep's brain mask:
 
 1. The non-steady-state volumes are left out.
@@ -431,15 +442,15 @@ In the BOLD reference space, for each echo and each voxel of fMRIPrep's brain ma
    unwrapped phase are detrended with Legendre polynomials, of order
    1 + duration / 150 s, rounded. The phase is not slice-timing corrected, so with slice
    timing correction the two series may be offset by a fraction of the TR.
-3. The noise of both series is estimated as their standard deviation above a cutoff
-   frequency. By default, the cutoff is 1.1 times the respiration peak of the phase:
-   the most common peak frequency over voxels, from 0.25 Hz.
+3. With ``odr``, the noise of both series is estimated as their standard deviation above
+   a cutoff frequency. By default, the cutoff is 1.1 times the respiration peak of the
+   phase: the most common peak frequency over voxels, from 0.25 Hz.
    It is at most 90% of the Nyquist frequency.
    With a TR of 1.8 s or more, respiration cannot be found this way, and the cutoff is
    0.15 Hz (or 90% of the Nyquist frequency, if lower).
    Use ``--noise-filter`` to set the cutoff, in Hz.
-4. A line is fitted to the two series with orthogonal distance regression, which allows
-   for noise in both, weighted by those standard deviations.
+4. A line is fitted to the two series. With ``odr``, the errors of both series are
+   weighted by those standard deviations.
 5. The fitted magnitude (``desc-phaseNoise``) is subtracted from the magnitude
    (``desc-microvascular``).
 
@@ -447,14 +458,30 @@ The denoised magnitude keeps its mean and slow trends, so remove trends in later
 as usual. It is unchanged outside the brain mask, in the non-steady-state volumes, and in
 voxels where either series does not vary or has values that are not finite.
 
+.. note::
+
+   Noise in the phase that is unrelated to the magnitude makes the slope of ordinary least
+   squares smaller, by the share of that noise in the variance of the phase.
+   If half of the variance of the phase is such noise, about half of the signal of the vein
+   remains.
+   ``desc-microvascular`` can therefore still have signal of large veins, mostly
+   where the phase is noisy.
+   Any signal in the phase that the magnitude does not share, such as breathing, counts as
+   noise here.
+
 .. warning::
 
-   Orthogonal distance regression also removes magnitude signal that is unrelated to the
-   phase, as the fitted points depend on both series.
+   Orthogonal distance regression (``odr``) also removes magnitude signal that is
+   unrelated to the phase, as the fitted points depend on both series.
    In voxels where the two series are related, with similar signal-to-noise ratios, about
    half of the unrelated magnitude signal is removed. Where only the magnitude exceeds
    its noise, most of it is.
-   The result therefore depends strongly on the noise cutoff.
+   In one multi-echo run with a TR of 1.761 s, it removed more than half of the magnitude
+   variance in 8% to 14% of the voxels, depending on the echo, and in 6% to 9% of them
+   after the magnitude was shifted in time, so that it was no longer related to the phase.
+   With ordinary least squares, these were at most 0.6% and 0% of the voxels.
+
+   The result also depends strongly on the noise cutoff.
    In one run with a TR of 0.878 s, the estimated cutoff (0.33 Hz) removed 0.9% of the
    magnitude variance of the median voxel, and a cutoff of 0.15 Hz removed 28%, although
    the phase explained only 0.3% of it by ordinary correlation.

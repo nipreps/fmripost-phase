@@ -620,7 +620,7 @@ class workflow(_Config):
     thermal_denoise_method = None
     """Remove thermal noise from the magnitude and phase data (``svht``)."""
     regression_method = None
-    """Phase regression method to apply, if any."""
+    """Phase regression method to apply, if any (``ols`` or ``odr``)."""
     noise_filter = None
     """Frequency (Hz) above which noise is estimated in ODR phase regression
     (``None`` to estimate it from the respiration peak of the phase)."""

@@ -39,14 +39,20 @@ from nipype.interfaces.base import (
 LOGGER = logging.getLogger('nipype.interface')
 
 
-class _ODRFitInputSpec(BaseInterfaceInputSpec):
+class _PhaseRegressionInputSpec(BaseInterfaceInputSpec):
     magnitude = File(exists=True, mandatory=True, desc='Magnitude series')
     phase = File(exists=True, mandatory=True, desc='Unwrapped phase series, in radians')
     mask = File(exists=True, mandatory=True, desc='Brain mask on the grid of the series')
     TR = traits.Float(mandatory=True, desc='Repetition time, in seconds')
+    method = traits.Enum(
+        'ols',
+        'odr',
+        usedefault=True,
+        desc='Ordinary least squares, or orthogonal distance regression',
+    )
     noise_filter = traits.Float(
         desc=(
-            'Frequency (Hz) above which the series are considered noise. '
+            'Frequency (Hz) above which the series are considered noise, only used by "odr". '
             'By default, it is estimated from the respiration peak of the phase'
         ),
     )
@@ -57,22 +63,22 @@ class _ODRFitInputSpec(BaseInterfaceInputSpec):
     )
 
 
-class _ODRFitOutputSpec(TraitedSpec):
+class _PhaseRegressionOutputSpec(TraitedSpec):
     denoised = File(exists=True, desc='Magnitude series without the phase-related signal')
     noise = File(exists=True, desc='Phase-related signal of the magnitude')
-    noise_filter = traits.Float(desc='Frequency (Hz) above which noise was estimated')
+    noise_filter = traits.Float(desc='Frequency (Hz) above which noise was estimated, with "odr"')
 
 
-class ODRFit(SimpleInterface):
-    """Regress the phase out of the magnitude with orthogonal distance regression.
+class PhaseRegression(SimpleInterface):
+    """Regress the phase out of the magnitude, in each voxel.
 
     The magnitude keeps its mean and slow trends, and is the sum of the two outputs.
     It is unchanged outside the mask and in the non-steady-state volumes.
     See :func:`~fmripost_phase.utils.regression.phase_regression`.
     """
 
-    input_spec = _ODRFitInputSpec
-    output_spec = _ODRFitOutputSpec
+    input_spec = _PhaseRegressionInputSpec
+    output_spec = _PhaseRegressionOutputSpec
 
     def _run_interface(self, runtime):
         from fmripost_phase.interfaces.complex import _float_image
@@ -104,14 +110,16 @@ class ODRFit(SimpleInterface):
             magnitude[mask][:, skip_vols:],
             phase[:, skip_vols:],
             t_r=self.inputs.TR,
+            method=self.inputs.method,
             cutoff=cutoff,
         )
-        LOGGER.info('Phase regression: noise was estimated above %.3f Hz.', cutoff)
+        if cutoff is not None:
+            LOGGER.info('Phase regression: noise was estimated above %.3f Hz.', cutoff)
+            self._results['noise_filter'] = float(cutoff)
 
         noise = np.zeros(mag_img.shape, dtype=np.float32)
         noise[mask, skip_vols:] = fitted
 
-        self._results['noise_filter'] = float(cutoff)
         for name, data in (('denoised', magnitude - noise), ('noise', noise)):
             self._results[name] = os.path.join(runtime.cwd, f'{name}.nii.gz')
             _float_image(data, mag_img).to_filename(self._results[name])
