@@ -35,68 +35,6 @@ from nipype.interfaces.base import (
 )
 
 
-class _TemporalUnwrapInputSpec(BaseInterfaceInputSpec):
-    in_file = File(
-        exists=True,
-        mandatory=True,
-        desc='Phase series unwrapped in space, volume by volume, in radians',
-    )
-    mask_file = File(
-        exists=True,
-        mandatory=True,
-        desc='Brain mask on the grid of the series, over which the volumes are correlated',
-    )
-    threshold = traits.Range(
-        low=-1.0,
-        high=1.0,
-        value=0.98,
-        usedefault=True,
-        desc='Minimum correlation for a volume to enter the average of another',
-    )
-
-
-class _TemporalUnwrapOutputSpec(TraitedSpec):
-    out_file = File(exists=True, desc='Phase series unwrapped in space and time, in radians')
-
-
-class TemporalUnwrap(SimpleInterface):
-    """Unwrap a spatially unwrapped phase series over time, as *warpkit* does.
-
-    See :func:`~fmripost_phase.utils.unwrap.temporal_unwrap`.
-    """
-
-    input_spec = _TemporalUnwrapInputSpec
-    output_spec = _TemporalUnwrapOutputSpec
-
-    def _run_interface(self, runtime):
-        from fmripost_phase.utils.unwrap import temporal_unwrap
-
-        phase_img = nb.load(self.inputs.in_file)
-        mask_img = nb.load(self.inputs.mask_file)
-        if phase_img.ndim != 4:
-            raise ValueError(f'{self.inputs.in_file} is not a 4D series.')
-
-        if mask_img.shape[:3] != phase_img.shape[:3]:
-            raise ValueError(
-                f'The mask {self.inputs.mask_file} (shape {mask_img.shape}) is not on the '
-                f'grid of {self.inputs.in_file} (shape {phase_img.shape}).'
-            )
-
-        mask = np.asanyarray(mask_img.dataobj).reshape(mask_img.shape[:3]) > 0
-        corrected = temporal_unwrap(
-            phase_img.get_fdata(dtype=np.float32),
-            mask,
-            threshold=self.inputs.threshold,
-        )
-
-        out_img = nb.Nifti1Image(corrected, phase_img.affine, phase_img.header)
-        out_img.set_data_dtype(np.float32)
-        out_img.header.set_slope_inter(1, 0)
-        self._results['out_file'] = os.path.join(runtime.cwd, 'unwrapped_temporal.nii.gz')
-        out_img.to_filename(self._results['out_file'])
-        return runtime
-
-
 class _StaticPhaseOffsetInputSpec(BaseInterfaceInputSpec):
     phase = traits.List(
         File(exists=True),

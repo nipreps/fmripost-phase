@@ -174,10 +174,15 @@ This needs the ``EchoTime`` of every echo, and the workflow stops with an error 
 missing.
 If only some echoes of a run are selected, only those are unwrapped together.
 
-**Single-echo runs** are unwrapped in space with ROMEO, volume by volume,
-guided by the magnitude data.
-The volumes are then made consistent over time in the same way as warpkit does for the
-first echo, with correlations computed within fMRIPrep's brain mask.
+**Single-echo runs** are unwrapped with ROMEO alone.
+ROMEO unwraps one volume in space, guided by the magnitude data.
+It then unwraps the other volumes over time, voxel by voxel: each is shifted by the multiple
+of 2π that brings it closest to the volume next to it.
+No change of more than π between two volumes is therefore left, and a true change of more
+than π, as after a large head movement, is taken for a wrap.
+In voxels where the phase is mostly noise, errors of this accumulate, and the series can
+drift away from its true value. With a single echo, there is no shorter echo to compare
+it with.
 
 The unwrapped phase is used for the confounds and for phase regression.
 The other phase derivatives are computed from the wrapped phase, and the susceptibility

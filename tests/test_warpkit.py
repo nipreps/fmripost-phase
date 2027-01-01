@@ -2,7 +2,7 @@
 
 import json
 
-from fmripost_phase.interfaces.warpkit import WarpkitUnwrap
+from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
 
 
 def test_warpkit_unwrap_cmdline(tmp_path):
@@ -39,3 +39,24 @@ def test_warpkit_unwrap_cmdline(tmp_path):
         'warpkit_unwrapped_echo-02.nii',
     ]
     assert outputs['masks'].endswith('warpkit_masks.nii')
+
+
+def test_romeo_unwrap_cmdline(tmp_path):
+    """ROMEO unwraps a series over time: its volumes are not unwrapped one by one."""
+    files = {}
+    for kind in ('magnitude', 'phase'):
+        files[kind] = tmp_path / f'{kind}.nii'
+        files[kind].touch()
+
+    unwrap = ROMEOUnwrap(
+        magnitude=str(files['magnitude']),
+        phase=str(files['phase']),
+        echo_times=30.0,
+        no_scale=True,
+    )
+    cmdline = unwrap.cmdline
+    assert cmdline.startswith('romeo ')
+    assert '--echo-times epi 30.0' in cmdline
+    assert '--mask nomask' in cmdline
+    assert '--no-rescale' in cmdline
+    assert '--individual-unwrapping' not in cmdline

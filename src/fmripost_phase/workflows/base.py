@@ -753,8 +753,7 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
     """Unwrap the phase of a run in the BOLD reference space, in space and over time.
 
     ``echoes`` are the run's :class:`EchoInputs`. In the BOLD reference space, head
-    motion is corrected, so each voxel is the same tissue over time. Following
-    *warpkit*:
+    motion is corrected, so each voxel is the same tissue over time.
 
     * With several echoes, the echoes are unwrapped jointly with *warpkit*
       (``wk-unwrap-phase``), volume by volume: the phase offset of each voxel is
@@ -767,9 +766,9 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
       errors over time, mostly from the phase offset of single volumes, so the echoes are
       finally unwrapped over time, each with the changes that the shorter ones predict
       (:class:`~fmripost_phase.interfaces.unwrap.UnwrapOverTime`).
-    * With one echo, each volume is unwrapped in space with ROMEO, and the series is
-      made consistent over time in the same way
-      (:class:`~fmripost_phase.interfaces.unwrap.TemporalUnwrap`).
+    * With one echo, the series is unwrapped with ROMEO alone. ROMEO unwraps one volume
+      in space, and each voxel of the others over time, against the volume next to it, so
+      no change of more than pi is left between two volumes.
 
     Inputs (``inputnode``), one file per echo: ``magnitude_boldref`` and
     ``phase_boldref`` (in radians).
@@ -784,11 +783,7 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_phase.interfaces.misc import DictToJSON
-    from fmripost_phase.interfaces.unwrap import (
-        StaticPhaseOffset,
-        TemporalUnwrap,
-        UnwrapOverTime,
-    )
+    from fmripost_phase.interfaces.unwrap import StaticPhaseOffset, UnwrapOverTime
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
 
     workflow = Workflow(name=name)
@@ -876,7 +871,10 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
         name='select_magnitude',
         run_without_submitting=True,
     )
-    # ROMEO uses data in radians (-pi to pi), and unwraps each volume in space
+    # ROMEO uses data in radians (-pi to pi). Without --individual-unwrapping, it unwraps
+    # one volume in space, and the others over time, voxel by voxel, each against the volume
+    # next to it. The series is then continuous over time, and needs no other step: shifting
+    # voxels toward their average over similar volumes, as warpkit does, adds jumps of 2*pi
     unwrap = pe.Node(
         ROMEOUnwrap(
             no_scale=True,
@@ -884,12 +882,6 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
             mask='nomask',
         ),
         name='unwrap_phase_boldref',
-    )
-    # Then over time, voxel by voxel, against the volumes each volume correlates with
-    temporal_unwrap = pe.Node(
-        TemporalUnwrap(mask_file=echoes[0].run_inputs.bold_mask),
-        name='temporal_unwrap_boldref',
-        mem_gb=filesize * 4,
     )
     listify_unwrapped = pe.Node(
         niu.Merge(1),
@@ -901,8 +893,7 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
         (inputnode, select_magnitude, [('magnitude_boldref', 'inlist')]),
         (select_phase, unwrap, [('out', 'phase')]),
         (select_magnitude, unwrap, [('out', 'magnitude')]),
-        (unwrap, temporal_unwrap, [('unwrapped', 'in_file')]),
-        (temporal_unwrap, listify_unwrapped, [('out_file', 'in1')]),
+        (unwrap, listify_unwrapped, [('unwrapped', 'in1')]),
         (listify_unwrapped, outputnode, [('out', 'phase_unwrapped')]),
     ])  # fmt:skip
     return workflow
@@ -2446,7 +2437,7 @@ def _run_description(
     True
     >>> 'warpkit' in me and 'MCPC-3D-S' in me and 'over time' in me
     True
-    >>> 'over time' in text and 'medic' in text
+    >>> 'over time' in text and 'medic' not in text
     True
     >>> [line for line in me.splitlines() if line.startswith('#')]
     ['### Phase data preparation', '### Quantitative susceptibility mapping']
@@ -2552,11 +2543,10 @@ change, or without it if the prediction was imprecise (a circular standard devia
 above π/4).""")
     elif unwrap:
         prep.append("""\
-The phase data were unwrapped in the BOLD reference space with ROMEO [@romeo], volume by
-volume, guided by the magnitude data, and then over time, following *warpkit* [@medic]:
-each voxel of each volume was shifted by the multiple of 2π that brought it closest to
-its average over the volumes whose unwrapped phase correlated with that volume above 0.98
-within the brain mask.""")
+The phase data were unwrapped in the BOLD reference space with ROMEO [@romeo]: one volume
+was unwrapped in space, guided by the magnitude data, and the others over time, voxel by
+voxel, by adding the multiple of 2π that brought each volume closest to the one next to
+it.""")
 
     sections.append(_section('Phase data preparation', prep))
 

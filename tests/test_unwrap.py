@@ -6,111 +6,54 @@ import nibabel as nb
 import numpy as np
 import pytest
 
-from fmripost_phase.interfaces.unwrap import (
-    StaticPhaseOffset,
-    TemporalUnwrap,
-    UnwrapOverTime,
-)
+from fmripost_phase.interfaces.unwrap import StaticPhaseOffset, UnwrapOverTime
 from fmripost_phase.utils.unwrap import (
     EchoFit,
     phase_offset_change,
-    temporal_unwrap,
     unwrap_echo_over_time,
 )
 
 
-def _phase_series(n_volumes=20, shape=(8, 8, 4), seed=0):
-    """A smooth, unwrapped phase series with a small change over time, and its mask."""
-    rng = np.random.default_rng(seed)
+@pytest.mark.skipif(shutil.which('romeo') is None, reason='ROMEO is not installed')
+def test_init_unwrap_wf_single_echo_runs_romeo(tmp_path):
+    """The single-echo stage leaves no jump between volumes, even where the phase is noisy."""
+    from types import SimpleNamespace
+
+    from fmripost_phase.workflows.base import init_unwrap_wf
+
+    shape, n_volumes = (16, 16, 8), 40
     x, y, z = np.meshgrid(*(np.linspace(-1, 1, n) for n in shape), indexing='ij')
-    # Spans several multiples of 2*pi, as real field inhomogeneities do
-    static = 12 * x + 6 * y**2 - 4 * z
-    drift = 0.3 * np.sin(np.linspace(0, 2 * np.pi, n_volumes))
-    series = static[..., np.newaxis] + drift + rng.normal(scale=0.05, size=(*shape, n_volumes))
-    mask = np.zeros(shape, dtype=bool)
-    mask[1:-1, 1:-1, :] = True
-    return series.astype(np.float32), mask
+    # A change over time of several turns, on a field that wraps in space
+    drift = np.linspace(0, 15, n_volumes)
+    expected = (8 * x + 5 * y**2 - 3 * z)[..., np.newaxis] + drift
+    noisy = x > 0.6
+    rng = np.random.default_rng(0)
+    scale = np.where(noisy, 1.2, 0.05)[..., np.newaxis]
+    expected = expected + scale * rng.normal(size=expected.shape)
+    magnitude = np.where(noisy, 50.0, 1000.0)[..., np.newaxis] * np.ones(n_volumes)
+    files = {}
+    for kind, data in (('magnitude', magnitude), ('phase', np.angle(np.exp(1j * expected)))):
+        files[kind] = str(tmp_path / f'{kind}.nii')
+        nb.Nifti1Image(data.astype(np.float32), np.eye(4)).to_filename(files[kind])
 
-
-def test_temporal_unwrap_fixes_offsets():
-    """Regions and whole volumes unwrapped 2*pi off are brought back in line."""
-    series, mask = _phase_series()
-    wrong = series.copy()
-    # A whole volume off by -2*pi (a global offset of the spatial unwrapping)
-    wrong[..., 5] -= 2 * np.pi
-    # A small region of a volume off by 2*pi (small enough for the volume to still
-    # correlate with the others)
-    wrong[1:3, 1:3, :1, 11] += 2 * np.pi
-    # A single voxel off by 2*pi, outside the mask
-    wrong[0, 0, 0, 17] += 2 * np.pi
-
-    fixed = temporal_unwrap(wrong, mask)
-    assert fixed.dtype == np.float32
-    np.testing.assert_allclose(fixed, series, atol=1e-4)
-
-
-def test_temporal_unwrap_keeps_consistent_series():
-    """A series that is consistent over time is left as it is."""
-    series, mask = _phase_series()
-    np.testing.assert_allclose(temporal_unwrap(series, mask), series, atol=1e-5)
-
-
-def test_temporal_unwrap_only_averages_correlated_volumes():
-    """Volumes that do not correlate with a volume do not enter its average."""
-    series, mask = _phase_series(n_volumes=10)
-    # Half of the volumes are of a different field (e.g., after a large movement), more
-    # than pi away from the others in places: averaged with them, they would pull
-    # voxels of the first half to the wrong multiple of 2*pi
-    rng = np.random.default_rng(1)
-    series[..., 5:] = -series[..., 5:] + rng.normal(scale=0.05, size=series[..., 5:].shape)
-    np.testing.assert_allclose(temporal_unwrap(series, mask), series, atol=1e-5)
-
-
-def test_temporal_unwrap_constant_volume():
-    """A constant volume correlates with no other volume, and is left as it is."""
-    series, mask = _phase_series(n_volumes=6)
-    series[..., 2] = 0
-    fixed = temporal_unwrap(series, mask)
-    assert np.isfinite(fixed).all()
-    np.testing.assert_allclose(fixed, series, atol=1e-5)
-
-
-def test_temporal_unwrap_mask_shape():
-    series, mask = _phase_series()
-    with pytest.raises(ValueError, match='does not match'):
-        temporal_unwrap(series, mask[:-1])
-
-
-def test_temporal_unwrap_interface(tmp_path):
-    """The interface reads the series and mask, and writes the corrected float32 series."""
-    series, mask = _phase_series()
-    wrong = series.copy()
-    wrong[..., 3] += 2 * np.pi
-    affine = np.diag([2.0, 2.0, 3.0, 1.0])
-    in_file = tmp_path / 'unwrapped.nii.gz'
-    mask_file = tmp_path / 'mask.nii.gz'
-    nb.Nifti1Image(wrong, affine).to_filename(in_file)
-    nb.Nifti1Image(mask.astype(np.uint8), affine).to_filename(mask_file)
-
-    result = TemporalUnwrap(in_file=str(in_file), mask_file=str(mask_file)).run(
-        cwd=str(tmp_path),
+    echo = SimpleNamespace(
+        bold_file='bold.nii.gz',
+        metadata={'EchoTime': 0.03, 'RepetitionTime': 1.0},
+        mem_gb={'filesize': 0.01},
     )
-    out_img = nb.load(result.outputs.out_file)
-    assert out_img.get_data_dtype() == np.float32
-    np.testing.assert_allclose(out_img.affine, affine)
-    np.testing.assert_allclose(out_img.get_fdata(), series, atol=1e-4)
+    unwrap_wf = init_unwrap_wf([echo])
+    unwrap_wf.base_dir = str(tmp_path / 'work')
+    unwrap_wf.inputs.inputnode.magnitude_boldref = [files['magnitude']]
+    unwrap_wf.inputs.inputnode.phase_boldref = [files['phase']]
+    nodes = {node.name: node for node in unwrap_wf.run().nodes}
 
+    (out_file,) = nodes['listify_unwrapped'].result.outputs.out
+    unwrapped = nb.load(out_file).get_fdata()
+    assert np.abs(np.diff(unwrapped)).max() < np.pi + 1e-3
 
-def test_temporal_unwrap_interface_grid(tmp_path):
-    """The mask must be on the grid of the series."""
-    series, mask = _phase_series()
-    in_file = tmp_path / 'unwrapped.nii.gz'
-    mask_file = tmp_path / 'mask.nii.gz'
-    nb.Nifti1Image(series, np.eye(4)).to_filename(in_file)
-    nb.Nifti1Image(mask[:-1].astype(np.uint8), np.eye(4)).to_filename(mask_file)
-
-    with pytest.raises(ValueError, match='not on the grid'):
-        TemporalUnwrap(in_file=str(in_file), mask_file=str(mask_file)).run(cwd=str(tmp_path))
+    # Where the phase is clean, the changes over time and in space are the true ones
+    error = (unwrapped - expected)[~noisy]
+    np.testing.assert_allclose(error, np.broadcast_to(error[0, 0], error.shape), atol=1e-3)
 
 
 @pytest.mark.skipif(
