@@ -135,6 +135,19 @@ closest to its average over similar volumes: those whose first-echo phase correl
 that volume above 0.98 within a brain mask.
 The later echoes are then corrected against the fit over echo time again.
 
+Finally, the changes over time of the phase offset are added back to every echo, so that only
+a static offset (its circular mean over time) is removed.
+*warpkit* estimates the offset in every volume, from the first two echoes, without
+smoothing it, so removing it as it is would add the thermal noise of these echoes to every
+echo, and make the phase of the first two echoes exactly proportional to each other.
+Changes of the phase that do not depend on the echo time therefore stay in the unwrapped
+phase.
+The multiple of 2π added to each volume is the one that keeps the first echo continuous
+over time. It is the same for every echo, so jumps of a later echo relative to the first one
+are not corrected.
+A true change of the first echo of more than π between two volumes (36 Hz with an echo time
+of 14 ms) is taken for a wrap.
+
 This needs the ``EchoTime`` of every echo, and the workflow stops with an error if one is
 missing.
 If only some echoes of a run are selected, only those are unwrapped together.

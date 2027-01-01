@@ -773,7 +773,16 @@ def test_init_run_wf_multi_echo(phase_config, tmp_path):
         ('phase_boldref', 'phase'),
         ('magnitude_boldref', 'magnitude'),
     }
-    assert edges[('unwrap_phase_boldref', 'outputnode')] == [('unwrapped', 'phase_unwrapped')]
+    # The changes of warpkit's phase offset are added back to every echo
+    static_offset = unwrap_wf.get_node('static_offset_boldref')
+    assert static_offset.inputs.echo_times == pytest.approx([0.015, 0.03, 0.045])
+    assert edges[('inputnode', static_offset.name)] == [('phase_boldref', 'phase')]
+    assert set(edges[('unwrap_phase_boldref', static_offset.name)]) == {
+        ('unwrapped', 'unwrapped'),
+        ('masks', 'mask_file'),
+    }
+    assert edges[(static_offset.name, 'outputnode')] == [('out_files', 'phase_unwrapped')]
+    assert ('unwrap_phase_boldref', 'outputnode') not in edges
 
     # Each stage keeps the echoes in order
     boldref_edges = _edges(run_wf.get_node('to_boldref_wf'))

@@ -20,7 +20,7 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Phase unwrapping over time."""
+"""Phase unwrapping over time, and the phase offset of multi-echo runs."""
 
 import numpy as np
 
@@ -100,3 +100,91 @@ def temporal_unwrap(unwrapped, mask, threshold=0.98):
         corrected[:, volumes] += (2 * np.pi * n_wraps).astype(np.float32)
 
     return corrected.reshape(data.shape)
+
+
+def phase_offset_change(phase, unwrapped, mask):
+    """Change over time of the phase offset that *warpkit* removed from each volume.
+
+    *warpkit* estimates the phase offset of each voxel (MCPC-3D-S) in every volume, from
+    the first two echoes, and subtracts it from every echo. The estimate is not smoothed,
+    so it carries the thermal noise of both echoes, which adds noise to every echo, and
+    makes the first two echoes exactly proportional to each other. Adding this change
+    back to every echo leaves only a static offset removed.
+
+    The offset is recovered, up to multiples of 2*pi, as the difference between the phase
+    of the first echo before and after unwrapping, and compared with its circular mean
+    over time. The multiple of 2*pi added to each volume is the one that keeps the
+    corrected first echo continuous over time. As the same change is added to every echo,
+    the differences between the echoes do not change. A true change of the first echo of
+    more than pi between two volumes is therefore taken for a wrap.
+
+    Parameters
+    ----------
+    phase : :obj:`numpy.ndarray`
+        Phase of the first echo (the one with the shortest echo time) in radians, before
+        unwrapping, shape ``(..., n_volumes)``.
+    unwrapped : :obj:`numpy.ndarray`
+        The same series, unwrapped by *warpkit*.
+    mask : :obj:`numpy.ndarray`
+        Voxels that *warpkit* unwrapped in each volume, with the shape of ``phase``.
+        It sets the others to 0.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The change of the offset, in radians, as float32. It is 0 outside the mask, and
+        in volumes in which the phase is not finite.
+
+    Examples
+    --------
+    The change of an offset of 3 radians, which wraps:
+
+    >>> offset = 3 + np.array([[-0.2, 0.0, 0.2]])
+    >>> unwrapped = np.array([[7.0, 7.5, 8.0]])
+    >>> phase = np.angle(np.exp(1j * (unwrapped + offset)))
+    >>> change = phase_offset_change(phase, unwrapped, np.ones((1, 3)))
+    >>> bool(np.allclose(change, [[-0.2, 0.0, 0.2]], atol=1e-5))
+    True
+    """
+    mask = np.asarray(mask) > 0
+    if not np.shape(phase) == np.shape(unwrapped) == mask.shape:
+        raise ValueError(
+            f'The phase {np.shape(phase)}, unwrapped phase {np.shape(unwrapped)} and mask '
+            f'{mask.shape} do not have the same shape.'
+        )
+
+    phase = np.asarray(phase, dtype=np.float32)
+    unwrapped = np.asarray(unwrapped, dtype=np.float32)
+    # One invalid volume would otherwise make the mean, and the whole series, invalid
+    valid = mask & np.isfinite(phase) & np.isfinite(unwrapped)
+    unwrapped = np.where(valid, unwrapped, 0)
+    offset = _wrap(np.where(valid, phase, 0) - unwrapped)
+    sine = np.sum(np.sin(offset), axis=-1, keepdims=True, where=valid)
+    cosine = np.sum(np.cos(offset), axis=-1, keepdims=True, where=valid)
+    change = _wrap(offset - np.arctan2(sine, cosine))
+    # Wrapping each volume on its own can add jumps of 2*pi where the offset is noisy
+    change -= (2 * np.pi * _count_turns(unwrapped + change, valid)).astype(np.float32)
+    change[~valid] = 0
+    return change
+
+
+def _count_turns(series, valid):
+    """Count the turns to subtract from each volume for a series without jumps over pi.
+
+    Each valid volume is compared with the previous valid one. The most typical volume
+    (the median) keeps its value, so that the series stays consistent with its neighbors
+    in space, whatever its first volume.
+    """
+    volumes = np.arange(series.shape[-1])
+    # The last valid volume up to each volume, or the first one if there is none yet
+    last = np.maximum.accumulate(np.where(valid, volumes, -1), axis=-1)
+    last = np.where(last < 0, np.argmax(valid, axis=-1)[..., np.newaxis], last)
+    filled = np.take_along_axis(series, last, axis=-1)
+    steps = np.diff(filled, axis=-1, prepend=filled[..., :1])
+    turns = np.cumsum(np.round(steps / (2 * np.pi)), axis=-1)
+    return turns - np.round(np.median(turns, axis=-1, keepdims=True))
+
+
+def _wrap(phase):
+    """Wrap a phase in radians to [-pi, pi], in its own precision."""
+    return phase - 2 * np.pi * np.round(phase / (2 * np.pi))

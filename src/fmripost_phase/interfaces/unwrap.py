@@ -20,7 +20,7 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Interfaces for phase unwrapping over time."""
+"""Interfaces for the unwrapped phase."""
 
 import os
 
@@ -94,4 +94,95 @@ class TemporalUnwrap(SimpleInterface):
         out_img.header.set_slope_inter(1, 0)
         self._results['out_file'] = os.path.join(runtime.cwd, 'unwrapped_temporal.nii.gz')
         out_img.to_filename(self._results['out_file'])
+        return runtime
+
+
+class _StaticPhaseOffsetInputSpec(BaseInterfaceInputSpec):
+    phase = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=2,
+        desc='Phase series of each echo before unwrapping, in radians',
+    )
+    unwrapped = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=2,
+        desc='Phase series of each echo, unwrapped by warpkit, in radians',
+    )
+    mask_file = File(
+        exists=True,
+        mandatory=True,
+        desc='Voxels that warpkit unwrapped in each volume (4D)',
+    )
+    echo_times = traits.List(
+        traits.Float,
+        mandatory=True,
+        minlen=2,
+        desc='Echo time of each echo',
+    )
+
+
+class _StaticPhaseOffsetOutputSpec(TraitedSpec):
+    out_files = traits.List(
+        File(exists=True),
+        desc='Unwrapped phase of each echo, without a static phase offset only',
+    )
+
+
+class StaticPhaseOffset(SimpleInterface):
+    """Add the changes over time of the phase offset *warpkit* removed back to each echo.
+
+    See :func:`~fmripost_phase.utils.unwrap.phase_offset_change`.
+    """
+
+    input_spec = _StaticPhaseOffsetInputSpec
+    output_spec = _StaticPhaseOffsetOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.unwrap import phase_offset_change
+
+        n_echoes = len(self.inputs.echo_times)
+        if not len(self.inputs.phase) == len(self.inputs.unwrapped) == n_echoes:
+            raise ValueError(
+                f'{len(self.inputs.phase)} phase series, {len(self.inputs.unwrapped)} '
+                f'unwrapped series and {n_echoes} echo times were given.'
+            )
+
+        # warpkit estimates the offset from the echoes with the shortest echo times
+        shortest = int(np.argmin(self.inputs.echo_times))
+        phase_img = nb.load(self.inputs.phase[shortest])
+        mask_img = nb.load(self.inputs.mask_file)
+        unwrapped_imgs = [nb.load(path) for path in self.inputs.unwrapped]
+        for img in (mask_img, *unwrapped_imgs):
+            if img.shape != phase_img.shape:
+                raise ValueError(
+                    f'{img.get_filename()} (shape {img.shape}) is not on the grid of '
+                    f'{phase_img.get_filename()} (shape {phase_img.shape}).'
+                )
+
+        # Slice by slice, to limit the memory of the intermediate arrays
+        phase = phase_img.get_fdata(dtype=np.float32, caching='unchanged')
+        first_echo = np.asanyarray(unwrapped_imgs[shortest].dataobj)
+        mask = np.asanyarray(mask_img.dataobj)
+        change = np.empty(phase.shape, dtype=np.float32)
+        for k in range(phase.shape[2]):
+            change[:, :, k] = phase_offset_change(
+                phase[:, :, k],
+                first_echo[:, :, k],
+                mask[:, :, k],
+            )
+
+        del phase, first_echo, mask
+
+        self._results['out_files'] = []
+        for i_echo, img in enumerate(unwrapped_imgs, start=1):
+            corrected = img.get_fdata(dtype=np.float32, caching='unchanged') + change
+            out_img = nb.Nifti1Image(corrected, img.affine, img.header)
+            out_img.set_data_dtype(np.float32)
+            out_img.header.set_slope_inter(1, 0)
+            out_file = os.path.join(runtime.cwd, f'unwrapped_echo-{i_echo:02d}.nii')
+            out_img.to_filename(out_file)
+            self._results['out_files'].append(out_file)
+
         return runtime
