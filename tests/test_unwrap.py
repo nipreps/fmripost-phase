@@ -6,8 +6,8 @@ import nibabel as nb
 import numpy as np
 import pytest
 
-from fmripost_phase.interfaces.unwrap import TemporalUnwrap
-from fmripost_phase.utils.unwrap import temporal_unwrap
+from fmripost_phase.interfaces.unwrap import StaticPhaseOffset, TemporalUnwrap
+from fmripost_phase.utils.unwrap import phase_offset_change, temporal_unwrap
 
 
 def _phase_series(n_volumes=20, shape=(8, 8, 4), seed=0):
@@ -169,14 +169,155 @@ def test_init_unwrap_wf_multi_echo_runs_warpkit(tmp_path, monkeypatch, masked):
     unwrap_wf.inputs.inputnode.phase_boldref = phase_files
     unwrap_wf.run()
 
-    out_dir = tmp_path / 'work' / 'unwrap_wf' / 'unwrap_phase_boldref'
+    out_dir = tmp_path / 'work' / 'unwrap_wf' / 'static_offset_boldref'
     # Away from the edge of the head, where the phase is smooth
     core = x**2 + y**2 + (z / 0.8) ** 2 < 0.4
     for i_echo, true_phase in enumerate(true_phases, start=1):
-        unwrapped = nb.load(out_dir / f'warpkit_unwrapped_echo-{i_echo:02d}.nii').get_fdata()
+        unwrapped = nb.load(out_dir / f'unwrapped_echo-{i_echo:02d}.nii').get_fdata()
         assert unwrapped.shape == (*shape, n_volumes)
         for i_volume in range(n_volumes):
             # Unwrapped up to one global multiple of 2*pi, in echo order
             residual = unwrapped[..., i_volume][core] - true_phase[core]
             offset = 2 * np.pi * np.round(np.median(residual) / (2 * np.pi))
             np.testing.assert_allclose(residual - offset, 0, atol=0.1)
+
+
+def _offset_series(n_volumes=40, shape=(6, 6, 4), seed=0):
+    """Two noisy echoes, unwrapped with an offset estimated in every volume, as warpkit does.
+
+    Returns the wrapped phase and the unwrapped phase of each echo, the true phase of
+    each echo without its static offset, and the echo times.
+    """
+    rng = np.random.default_rng(seed)
+    echo_times = [0.014, 0.039]
+    x, y, _ = np.meshgrid(*(np.linspace(-1, 1, n) for n in shape), indexing='ij')
+    field = (15 * x)[..., np.newaxis] + 0.5 * np.sin(np.arange(n_volumes) / 4)
+    # Near pi in places, so that the offset itself wraps
+    offset = (2.5 + y)[..., np.newaxis]
+    true = [2 * np.pi * field * te + rng.normal(scale=0.05, size=field.shape) for te in echo_times]
+    phase = [np.angle(np.exp(1j * (series + offset))) for series in true]
+
+    slope = (true[1] - true[0]) / (echo_times[1] - echo_times[0])
+    unwrapped = [slope * te for te in echo_times]
+    return phase, unwrapped, true, echo_times
+
+
+def test_phase_offset_change_restores_noise():
+    """Without the changes of the offset, the echoes keep their own noise only."""
+    phase, unwrapped, true, echo_times = _offset_series()
+    mask = np.ones(phase[0].shape)
+    # The offset of each volume makes the echoes proportional to each other
+    np.testing.assert_allclose(unwrapped[1], unwrapped[0] * echo_times[1] / echo_times[0])
+
+    change = phase_offset_change(phase[0], unwrapped[0], mask)
+    assert change.dtype == np.float32
+    for before, expected in zip(unwrapped, true, strict=True):
+        # The mean of the offset over time also holds the mean of the noise
+        residual = before + change - expected
+        residual -= residual.mean(axis=-1, keepdims=True)
+        np.testing.assert_allclose(residual, 0, atol=1e-4)
+
+
+def test_phase_offset_change_mask():
+    """Volumes that were not unwrapped stay 0, and do not enter the mean offset."""
+    phase, unwrapped, _, _ = _offset_series()
+    mask = np.ones(phase[0].shape, dtype=np.int8)
+    mask[0, 0, 0] = 0
+    mask[1, 1, 1, :5] = 0
+    masked = np.where(mask, unwrapped[0], 0)
+    change = phase_offset_change(phase[0], masked, mask)
+    assert (change[mask == 0] == 0).all()
+    expected = phase_offset_change(phase[0][1, 1, 1, 5:], unwrapped[0][1, 1, 1, 5:], np.ones(35))
+    np.testing.assert_allclose(change[1, 1, 1, 5:], expected, atol=1e-5)
+
+    with pytest.raises(ValueError, match='same shape'):
+        phase_offset_change(phase[0], unwrapped[0], mask[..., :-1])
+
+
+def test_phase_offset_change_has_no_jumps():
+    """A noisy offset that crosses the opposite of its mean adds no jumps of 2*pi."""
+    rng = np.random.default_rng(0)
+    # Smooth over time, while the offset estimated in each volume is not
+    raw = np.sin(np.arange(200) / 10) + rng.normal(scale=0.05, size=(50, 200))
+    offset = rng.normal(scale=2, size=raw.shape)
+    unwrapped = raw - offset
+    change = phase_offset_change(np.angle(np.exp(1j * raw)), unwrapped, np.ones(raw.shape))
+    # Wrapped on their own, some of the changes are a turn apart
+    wrapped = np.angle(np.exp(1j * change))
+    assert (np.abs(np.diff(unwrapped + wrapped, axis=-1)) > np.pi).any()
+
+    corrected = unwrapped + change
+    assert np.abs(np.diff(corrected, axis=-1)).max() < np.pi
+    residual = corrected - raw
+    np.testing.assert_allclose(residual - residual[:, :1], 0, atol=1e-4)
+
+
+def test_phase_offset_change_typical_volume():
+    """A different first volume does not move the others away from their neighbors."""
+    raw = np.zeros((1, 20))
+    unwrapped = np.zeros((1, 20))
+    unwrapped[0, 0] = 4 * np.pi
+    change = phase_offset_change(raw, unwrapped, np.ones(raw.shape))
+    np.testing.assert_allclose(change[0, 1:], 0, atol=1e-5)
+    np.testing.assert_allclose(change[0, 0], -4 * np.pi, atol=1e-5)
+
+
+@pytest.mark.parametrize('value', [np.nan, np.inf])
+def test_phase_offset_change_invalid_volumes(value):
+    """Invalid volumes are not corrected, and do not change the others."""
+    phase, unwrapped, _, _ = _offset_series()
+    mask = np.ones(phase[0].shape)
+    keep = np.ones(phase[0].shape[-1], dtype=bool)
+    keep[[0, 7]] = False
+    invalid = phase[0].copy()
+    invalid[2, 3, 1, ~keep] = value
+    change = phase_offset_change(invalid, unwrapped[0], mask)
+    assert np.isfinite(change).all()
+    assert (change[2, 3, 1, ~keep] == 0).all()
+    expected = phase_offset_change(
+        phase[0][2, 3, 1, keep],
+        unwrapped[0][2, 3, 1, keep],
+        np.ones(keep.sum()),
+    )
+    np.testing.assert_allclose(change[2, 3, 1, keep], expected, atol=1e-5)
+
+    # Nothing valid at all
+    invalid[2, 3, 1] = value
+    assert (phase_offset_change(invalid, unwrapped[0], mask)[2, 3, 1] == 0).all()
+
+
+def test_static_phase_offset_interface(tmp_path):
+    """The offset comes from the shortest echo time, and every echo is corrected."""
+    phase, unwrapped, true, echo_times = _offset_series()
+    affine = np.diag([2.0, 2.0, 3.0, 1.0])
+    files = {'phase': [], 'unwrapped': []}
+    # The echo with the shortest echo time is given last
+    for kind, series in (('phase', phase[::-1]), ('unwrapped', unwrapped[::-1])):
+        for i_echo, data in enumerate(series):
+            files[kind].append(str(tmp_path / f'{kind}{i_echo}.nii'))
+            nb.Nifti1Image(data.astype(np.float32), affine).to_filename(files[kind][-1])
+
+    mask_file = str(tmp_path / 'masks.nii')
+    nb.Nifti1Image(np.ones(phase[0].shape, dtype=np.int8), affine).to_filename(mask_file)
+    interface = StaticPhaseOffset(
+        **files,
+        mask_file=mask_file,
+        echo_times=echo_times[::-1],
+    )
+    result = interface.run(cwd=str(tmp_path))
+    for out_file, expected in zip(result.outputs.out_files, true[::-1], strict=True):
+        out_img = nb.load(out_file)
+        assert out_img.get_data_dtype() == np.float32
+        np.testing.assert_allclose(out_img.affine, affine)
+        residual = out_img.get_fdata() - expected
+        residual -= residual.mean(axis=-1, keepdims=True)
+        np.testing.assert_allclose(residual, 0, atol=1e-4)
+
+    interface.inputs.echo_times = [0.01, 0.02, 0.03]
+    with pytest.raises(ValueError, match='3 echo times'):
+        interface.run(cwd=str(tmp_path))
+
+    interface.inputs.echo_times = echo_times
+    nb.Nifti1Image(np.ones((6, 6, 4, 3), dtype=np.int8), affine).to_filename(mask_file)
+    with pytest.raises(ValueError, match='not on the grid'):
+        interface.run(cwd=str(tmp_path))

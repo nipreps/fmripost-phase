@@ -755,7 +755,9 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
       removed (MCPC-3D-S), the echoes are unwrapped together with ROMEO, and the 2*pi
       offset of each later echo is corrected against a magnitude-weighted linear fit of
       the phase over echo time. Each volume is then made consistent with the volumes
-      it correlates with, voxel by voxel.
+      it correlates with, voxel by voxel. The changes over time of the phase offset are
+      then added back, so that only a static offset is removed
+      (:class:`~fmripost_phase.interfaces.unwrap.StaticPhaseOffset`).
     * With one echo, each volume is unwrapped in space with ROMEO, and the series is
       made consistent over time in the same way
       (:class:`~fmripost_phase.interfaces.unwrap.TemporalUnwrap`).
@@ -773,7 +775,7 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_phase.interfaces.misc import DictToJSON
-    from fmripost_phase.interfaces.unwrap import TemporalUnwrap
+    from fmripost_phase.interfaces.unwrap import StaticPhaseOffset, TemporalUnwrap
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
 
     workflow = Workflow(name=name)
@@ -818,13 +820,25 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
             n_procs=omp_nthreads,
             mem_gb=filesize * n_echoes * 4,
         )
+        # warpkit estimates the phase offset in every volume, from two noisy echoes, so
+        # removing it adds noise to every echo: only its mean over time is left out
+        static_offset = pe.Node(
+            StaticPhaseOffset(echo_times=[echo.metadata['EchoTime'] for echo in echoes]),
+            name='static_offset_boldref',
+            mem_gb=filesize * 4,
+        )
         workflow.connect([
             (inputnode, unwrap, [
                 ('phase_boldref', 'phase'),
                 ('magnitude_boldref', 'magnitude'),
             ]),
             (metadata_to_jsons, unwrap, [('json_files', 'metadata')]),
-            (unwrap, outputnode, [('unwrapped', 'phase_unwrapped')]),
+            (inputnode, static_offset, [('phase_boldref', 'phase')]),
+            (unwrap, static_offset, [
+                ('unwrapped', 'unwrapped'),
+                ('masks', 'mask_file'),
+            ]),
+            (static_offset, outputnode, [('out_files', 'phase_unwrapped')]),
         ])  # fmt:skip
         return workflow
 
@@ -2493,7 +2507,10 @@ a magnitude-weighted linear fit of the phase over echo time.
 The phase was then unwrapped over time: each voxel of each volume was shifted by the
 multiple of 2π that brought its first-echo phase closest to its average over the volumes
 whose first-echo phase correlated with that volume above 0.98 within a brain mask, and
-the later echoes were corrected against the fit again.""")
+the later echoes were corrected against the fit again.
+As the phase offset of each volume carries the thermal noise of the first two echoes, its
+changes over time were then added back to every echo, so that only its circular mean over
+time was removed, with the multiple of 2π that kept the first echo continuous over time.""")
     elif unwrap:
         prep.append("""\
 The phase data were unwrapped in the BOLD reference space with ROMEO [@romeo], volume by
