@@ -781,7 +781,13 @@ def test_init_run_wf_multi_echo(phase_config, tmp_path):
         ('unwrapped', 'unwrapped'),
         ('masks', 'mask_file'),
     }
-    assert edges[(static_offset.name, 'outputnode')] == [('out_files', 'phase_unwrapped')]
+    over_time = unwrap_wf.get_node('unwrap_time_boldref')
+    assert over_time.inputs.echo_times == pytest.approx([0.015, 0.03, 0.045])
+    assert edges[(static_offset.name, over_time.name)] == [('out_files', 'phase')]
+    assert edges[('inputnode', over_time.name)] == [('magnitude_boldref', 'magnitude')]
+    assert edges[('unwrap_phase_boldref', over_time.name)] == [('masks', 'mask_file')]
+    assert edges[(over_time.name, 'outputnode')] == [('out_files', 'phase_unwrapped')]
+    assert (static_offset.name, 'outputnode') not in edges
     assert ('unwrap_phase_boldref', 'outputnode') not in edges
 
     # Each stage keeps the echoes in order

@@ -144,9 +144,31 @@ Changes of the phase that do not depend on the echo time therefore stay in the u
 phase.
 The multiple of 2π added to each volume is the one that keeps the first echo continuous
 over time. It is the same for every echo, so jumps of a later echo relative to the first one
-are not corrected.
+remain at this point.
 A true change of the first echo of more than π between two volumes (36 Hz with an echo time
 of 14 ms) is taken for a wrap.
+
+These jumps are common where the difference between the first two echoes, from which the
+phase offset is estimated, is unwrapped to the wrong multiple of 2π in some volumes: the
+slope of the phase over echo time is then wrong, and each later echo is off by multiples
+of 2π.
+The echoes are therefore unwrapped over time once more, voxel by voxel, from the shortest
+echo time to the longest. Every shift is a multiple of 2π:
+
+1. In the first echo, whose phase changes the least, a change of more than π between two
+   volumes is taken for a wrap. The previous step leaves few or none.
+2. Each later echo is compared with the change over time predicted by the echoes before it,
+   from a linear fit over echo time weighted by the squared mean magnitude.
+   In voxels where that is safer, its changes between volumes are used instead, with or
+   without the predicted changes subtracted: those with the smallest circular standard
+   deviation, if it is below π / 3.
+   The changes alone are only used if the prediction is imprecise (standard deviations
+   above π / 4), as a real change of more than π would be taken for a wrap.
+
+Each voxel keeps the level it has in most volumes, so the solution in space stays the same.
+In a later echo, changes of more than π between two volumes can remain where the shorter
+echoes predict them, as after a head movement.
+In voxels where the phase is mostly noise, the unwrapping stays unreliable.
 
 This needs the ``EchoTime`` of every echo, and the workflow stops with an error if one is
 missing.
