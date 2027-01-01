@@ -340,13 +340,16 @@ def _build_parser(**kwargs):
     g_phase.add_argument(
         '--regression-method',
         action='store',
-        choices=['odr'],
+        choices=['ols', 'odr'],
         default=None,
         dest='regression_method',
         help=(
             'Remove the signal related to the phase, attributed to large veins, from the '
-            'magnitude. "odr" fits the phase to the magnitude in each voxel with '
-            'orthogonal distance regression.'
+            'magnitude. "ols" (recommended) fits the phase to the magnitude in each voxel '
+            'with ordinary least squares, which keeps the signal unrelated to the phase, '
+            'but leaves some signal of veins where the phase is noisy. '
+            '"odr" uses orthogonal distance regression, which allows for noise in the '
+            'phase, but also removes magnitude signal unrelated to it.'
         ),
     )
     g_phase.add_argument(
@@ -895,6 +898,9 @@ def parse_args(args=None, namespace=None):
 
         if not (config.workflow.epi_qsm or config.workflow.vein_mask):
             parser.error('--fd-thresh only applies to EPI-QSM: add --epi-qsm or --vein-mask.')
+
+    if config.workflow.noise_filter is not None and config.workflow.regression_method == 'ols':
+        parser.error('--noise-filter only applies to --regression-method odr.')
 
     if not config.execution.notrack:
         import importlib.util

@@ -428,6 +428,24 @@ def test_echo_idx(tmp_path):
         _parse(tmp_path, '--echo-idx', '0')
 
 
+def test_regression_method(tmp_path):
+    """Phase regression is opt-in, with one of two methods."""
+    assert _parse(tmp_path).regression_method is None
+    for method in ('ols', 'odr'):
+        assert _parse(tmp_path, '--regression-method', method).regression_method == method
+
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--regression-method', 'tls')
+
+
+def test_noise_filter_needs_odr(tmp_path, restore_config, capsys):
+    """Ordinary least squares does not use the noise cutoff, so it is not ignored silently."""
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--regression-method', 'ols', '--noise-filter', '0.2')
+
+    assert '--noise-filter only applies to' in capsys.readouterr().err
+
+
 def test_noise_filter(tmp_path):
     """The noise cutoff is estimated from the phase, unless a frequency is given."""
     parser = _build_parser()

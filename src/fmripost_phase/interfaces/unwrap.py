@@ -186,3 +186,101 @@ class StaticPhaseOffset(SimpleInterface):
             self._results['out_files'].append(out_file)
 
         return runtime
+
+
+class _UnwrapOverTimeInputSpec(BaseInterfaceInputSpec):
+    phase = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=2,
+        desc='Phase series of each echo, unwrapped in space, in radians',
+    )
+    magnitude = traits.List(
+        File(exists=True),
+        mandatory=True,
+        minlen=2,
+        desc='Magnitude series of each echo, which weight the echoes',
+    )
+    mask_file = File(
+        exists=True,
+        mandatory=True,
+        desc='Voxels that were unwrapped in each volume (4D)',
+    )
+    echo_times = traits.List(
+        traits.Float,
+        mandatory=True,
+        minlen=2,
+        desc='Echo time of each echo',
+    )
+
+
+class _UnwrapOverTimeOutputSpec(TraitedSpec):
+    out_files = traits.List(
+        File(exists=True),
+        desc='Phase series of each echo, unwrapped in space and time, in radians',
+    )
+
+
+class UnwrapOverTime(SimpleInterface):
+    """Unwrap the echoes of a run over time, from the shortest echo time to the longest.
+
+    Each echo is unwrapped with the changes over time that the shorter ones predict.
+    See :func:`~fmripost_phase.utils.unwrap.unwrap_echo_over_time`.
+    """
+
+    input_spec = _UnwrapOverTimeInputSpec
+    output_spec = _UnwrapOverTimeOutputSpec
+
+    def _run_interface(self, runtime):
+        from fmripost_phase.utils.unwrap import EchoFit, unwrap_echo_over_time
+
+        echo_times = self.inputs.echo_times
+        n_echoes = len(echo_times)
+        if not len(self.inputs.phase) == len(self.inputs.magnitude) == n_echoes:
+            raise ValueError(
+                f'{len(self.inputs.phase)} phase series, {len(self.inputs.magnitude)} '
+                f'magnitude series and {n_echoes} echo times were given.'
+            )
+
+        mask_img = nb.load(self.inputs.mask_file)
+        for path in (*self.inputs.phase, *self.inputs.magnitude):
+            shape = nb.load(path).shape
+            if shape != mask_img.shape:
+                raise ValueError(
+                    f'{path} (shape {shape}) is not on the grid of '
+                    f'{self.inputs.mask_file} (shape {mask_img.shape}).'
+                )
+
+        mask = np.asanyarray(mask_img.dataobj) > 0
+        # Slice by slice, to limit the memory of the intermediate arrays
+        slices = [
+            (slice(None), slice(None), k) for k in range(mask.shape[2]) if mask[:, :, k].any()
+        ]
+        voxels = [mask[index].any(axis=-1) for index in slices]
+        fits = [EchoFit() for _ in slices]
+        out_files = [None] * n_echoes
+        for rank, i_echo in enumerate(np.argsort(echo_times, kind='stable')):
+            echo_time = echo_times[i_echo]
+            magnitude_img = nb.load(self.inputs.magnitude[i_echo])
+            magnitude = np.asanyarray(magnitude_img.dataobj, dtype=np.float32)
+            img = nb.load(self.inputs.phase[i_echo])
+            phase = img.get_fdata(dtype=np.float32, caching='unchanged')
+            for index, inside, fit in zip(slices, voxels, fits, strict=True):
+                in_mask = mask[index][inside]
+                unwrapped = unwrap_echo_over_time(
+                    phase[index][inside],
+                    in_mask,
+                    change=fit.predict(echo_time) if rank else None,
+                )
+                fit.add(unwrapped, in_mask, magnitude[index][inside], echo_time)
+                phase[index][inside] = unwrapped
+
+            out_img = nb.Nifti1Image(phase, img.affine, img.header)
+            out_img.set_data_dtype(np.float32)
+            out_img.header.set_slope_inter(1, 0)
+            out_file = os.path.join(runtime.cwd, f'unwrapped_time_echo-{i_echo + 1:02d}.nii')
+            out_img.to_filename(out_file)
+            out_files[i_echo] = out_file
+
+        self._results['out_files'] = out_files
+        return runtime

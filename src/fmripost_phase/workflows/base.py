@@ -58,6 +58,12 @@ from fmripost_phase.utils.qsm import VEIN_BACKGROUND_SIGMA, VEIN_THRESHOLD
 from fmripost_phase.utils.utils import _get_wf_name
 from fmripost_phase.workflows.runs import bold_filters, clean_datasinks, get_nss
 
+#: Descriptions of the methods of ``--regression-method``
+REGRESSION_METHODS = {
+    'ols': 'ordinary least squares',
+    'odr': 'orthogonal distance regression',
+}
+
 __all__ = [
     'POSTPROC_FIELDS',
     'EchoInputs',
@@ -757,7 +763,10 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
       the phase over echo time. Each volume is then made consistent with the volumes
       it correlates with, voxel by voxel. The changes over time of the phase offset are
       then added back, so that only a static offset is removed
-      (:class:`~fmripost_phase.interfaces.unwrap.StaticPhaseOffset`).
+      (:class:`~fmripost_phase.interfaces.unwrap.StaticPhaseOffset`). *warpkit* leaves
+      errors over time, mostly from the phase offset of single volumes, so the echoes are
+      finally unwrapped over time, each with the changes that the shorter ones predict
+      (:class:`~fmripost_phase.interfaces.unwrap.UnwrapOverTime`).
     * With one echo, each volume is unwrapped in space with ROMEO, and the series is
       made consistent over time in the same way
       (:class:`~fmripost_phase.interfaces.unwrap.TemporalUnwrap`).
@@ -775,7 +784,11 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_phase.interfaces.misc import DictToJSON
-    from fmripost_phase.interfaces.unwrap import StaticPhaseOffset, TemporalUnwrap
+    from fmripost_phase.interfaces.unwrap import (
+        StaticPhaseOffset,
+        TemporalUnwrap,
+        UnwrapOverTime,
+    )
     from fmripost_phase.interfaces.warpkit import ROMEOUnwrap, WarpkitUnwrap
 
     workflow = Workflow(name=name)
@@ -827,6 +840,14 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
             name='static_offset_boldref',
             mem_gb=filesize * 4,
         )
+        # An error of 2*pi in the difference between the first two echoes, from which
+        # warpkit estimates the phase offset, changes the slope over echo time, so the later
+        # echoes jump by multiples of 2*pi once the first is continuous over time
+        over_time = pe.Node(
+            UnwrapOverTime(echo_times=[echo.metadata['EchoTime'] for echo in echoes]),
+            name='unwrap_time_boldref',
+            mem_gb=filesize * 4,
+        )
         workflow.connect([
             (inputnode, unwrap, [
                 ('phase_boldref', 'phase'),
@@ -838,7 +859,10 @@ def init_unwrap_wf(echoes, name='unwrap_wf'):
                 ('unwrapped', 'unwrapped'),
                 ('masks', 'mask_file'),
             ]),
-            (static_offset, outputnode, [('out_files', 'phase_unwrapped')]),
+            (inputnode, over_time, [('magnitude_boldref', 'magnitude')]),
+            (unwrap, over_time, [('masks', 'mask_file')]),
+            (static_offset, over_time, [('out_files', 'phase')]),
+            (over_time, outputnode, [('out_files', 'phase_unwrapped')]),
         ])  # fmt:skip
         return workflow
 
@@ -1366,8 +1390,8 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
         'microvascular': {
             'Description': (
                 'Magnitude data without the signal related to the unwrapped phase, '
-                'attributed to large veins, fitted in each voxel with orthogonal distance '
-                'regression.'
+                'attributed to large veins, fitted in each voxel with '
+                f'{REGRESSION_METHODS.get(config.workflow.regression_method)}.'
             ),
             'Units': 'arbitrary',
             'SliceTimingCorrected': bool(stc.apply),
@@ -1866,7 +1890,10 @@ def init_echo_postproc_wf(echo, *, n_echoes=1, first=True):
             delta_phase=bool(config.workflow.delta_phase),
             n_echoes=n_echoes,
             regression=(
-                {'noise_filter': config.workflow.noise_filter}
+                {
+                    'method': config.workflow.regression_method,
+                    'noise_filter': config.workflow.noise_filter,
+                }
                 if config.workflow.regression_method
                 else None
             ),
@@ -2392,7 +2419,8 @@ def _run_description(
     with ``n_echoes``, ``two_pass``, ``fqsm``, ``epi_qsm`` and ``vein_mask``.
     ``n_echoes`` is the number of echoes of the run that were postprocessed.
     ``regression`` describes the phase regression, if any: a dictionary with
-    ``noise_filter`` (Hz, or ``None`` if estimated from the phase).
+    ``method`` and, for ``'odr'``, ``noise_filter`` (Hz, or ``None`` if estimated from the
+    phase).
     The output spaces are described by :func:`_outputs_description`.
 
     >>> text = _run_description(None, None, False, True, ['jolt'])
@@ -2434,10 +2462,15 @@ def _run_description(
     >>> veins = _run_description(None, None, False, True, [], qsm={**qsm, 'vein_mask': True})
     >>> 'EPI-QSM was computed' in veins and 'Veins were found' in veins
     True
-    >>> reg = _run_description(None, None, False, True, [], regression={'noise_filter': None})
+    >>> reg = _run_description(None, None, False, True, [], regression={'method': 'ols'})
+    >>> 'with ordinary least squares' in reg and 'orthogonal' not in reg and 'Hz' not in reg
+    True
+    >>> odr = {'method': 'odr', 'noise_filter': None}
+    >>> reg = _run_description(None, None, False, True, [], regression=odr)
     >>> 'orthogonal distance' in reg and 'respiration peak' in reg
     True
-    >>> reg = _run_description(None, None, False, True, [], regression={'noise_filter': 0.2})
+    >>> odr['noise_filter'] = 0.2
+    >>> reg = _run_description(None, None, False, True, [], regression=odr)
     >>> 'above 0.2 Hz' in reg and 'respiration peak' not in reg
     True
     """
@@ -2510,7 +2543,13 @@ whose first-echo phase correlated with that volume above 0.98 within a brain mas
 the later echoes were corrected against the fit again.
 As the phase offset of each volume carries the thermal noise of the first two echoes, its
 changes over time were then added back to every echo, so that only its circular mean over
-time was removed, with the multiple of 2π that kept the first echo continuous over time.""")
+time was removed, with the multiple of 2π that kept the first echo continuous over time.
+Remaining errors over time were corrected voxel by voxel, by adding multiples of 2π:
+the first echo was compared with the volume before, and each later echo with the change
+over time predicted by a magnitude-weighted linear fit of the shorter echoes over echo
+time, or with the volume before where that varied less: after subtracting the predicted
+change, or without it if the prediction was imprecise (a circular standard deviation
+above π/4).""")
     elif unwrap:
         prep.append("""\
 The phase data were unwrapped in the BOLD reference space with ROMEO [@romeo], volume by
@@ -2548,15 +2587,24 @@ also computed, to identify the voxels near wrapping or dominated by noise.""")
         sections.append(_section('Phase-derived maps', derived))
 
     if regression:
-        cutoff = regression['noise_filter']
-        if cutoff is None:
-            cutoff_text = (
-                '1.1 times the respiration peak of the phase (the most common peak frequency\n'
-                'across brain voxels, from 0.25 Hz), or 0.15 Hz if the repetition time was too '
-                'long\nto resolve it, and at most 90% of the Nyquist frequency'
+        method = regression['method']
+        weights = ''
+        if method == 'odr':
+            cutoff = regression['noise_filter']
+            if cutoff is None:
+                cutoff_text = (
+                    '1.1 times the respiration peak of the phase (the most common peak '
+                    'frequency\nacross brain voxels, from 0.25 Hz), or 0.15 Hz if the '
+                    'repetition time was too long\nto resolve it, and at most 90% of the '
+                    'Nyquist frequency'
+                )
+            else:
+                cutoff_text = f'{cutoff:g} Hz'
+
+            weights = (
+                '\nTheir errors were weighted with the standard deviation of each series '
+                f'above {cutoff_text}.'
             )
-        else:
-            cutoff_text = f'{cutoff:g} Hz'
 
         sections.append(
             _section(
@@ -2567,8 +2615,7 @@ Signal attributed to large veins was removed from the magnitude data by phase re
 [@menon2002phase; @stanley2021phase], which removes the signal related to the phase.
 In each brain voxel, the magnitude and unwrapped phase were detrended with Legendre
 polynomials (of order 1 + the duration in seconds / 150, rounded), and a line was fitted
-to them with orthogonal distance regression.
-Their errors were weighted with the standard deviation of each series above {cutoff_text}.
+to them with {REGRESSION_METHODS[method]}.{weights}
 The fitted magnitude was subtracted from the magnitude data, which kept their mean and
 slow trends. Non-steady-state volumes were left out of the fit."""
                 ],
