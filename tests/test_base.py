@@ -157,11 +157,10 @@ def test_init_fmripost_phase_wf(phase_config):
     assert 'fmripost-phase.readthedocs.io' in text
     assert workflow.get_node('sub_01_wf.ds_report_summary') is not None
 
-    # The single-echo run's phase is unwrapped in space, then over time, between the
-    # resampling to the BOLD reference space and the postprocessing
+    # The single-echo run's phase is unwrapped between the resampling to the BOLD reference
+    # space and the postprocessing
     for node in (
         'unwrap_wf.unwrap_phase_boldref',
-        'unwrap_wf.temporal_unwrap_boldref',
         'to_boldref_wf.to_polar_echo1',
     ):
         assert workflow.get_node(f'{RUN_WF}.{node}') is not None, node
@@ -734,19 +733,18 @@ def test_init_thermal_denoise_wf():
 
 
 def test_init_run_wf_single_echo(phase_config):
-    """One echo is unwrapped in space with ROMEO, then over time, in the BOLD reference."""
+    """One echo is unwrapped with ROMEO alone, in space and time, in the BOLD reference."""
     run_wf = init_run_wf([_bold_file()])
 
     unwrap_wf = run_wf.get_node('unwrap_wf')
-    assert unwrap_wf.get_node('unwrap_phase_boldref').interface._cmd == 'romeo'
-    temporal = unwrap_wf.get_node('temporal_unwrap_boldref')
-    assert temporal.inputs.threshold == 0.98
-    assert temporal.inputs.mask_file.endswith('_desc-brain_mask.nii.gz')
+    unwrap = unwrap_wf.get_node('unwrap_phase_boldref')
+    assert unwrap.interface._cmd == 'romeo'
 
     edges = _edges(unwrap_wf)
-    assert edges[('select_phase', 'unwrap_phase_boldref')] == [('out', 'phase')]
-    assert edges[('unwrap_phase_boldref', temporal.name)] == [('unwrapped', 'in_file')]
-    assert edges[(temporal.name, 'listify_unwrapped')] == [('out_file', 'in1')]
+    assert edges[('select_phase', unwrap.name)] == [('out', 'phase')]
+    # ROMEO's series is continuous over time: nothing may shift its volumes afterwards
+    assert edges[(unwrap.name, 'listify_unwrapped')] == [('unwrapped', 'in1')]
+    assert edges[('listify_unwrapped', 'outputnode')] == [('out', 'phase_unwrapped')]
     assert unwrap_wf.get_node('metadata_to_jsons') is None
 
 
@@ -765,7 +763,6 @@ def test_init_run_wf_multi_echo(phase_config, tmp_path):
     unwrap_wf = run_wf.get_node('unwrap_wf')
     unwrap = unwrap_wf.get_node('unwrap_phase_boldref')
     assert unwrap.interface._cmd == 'wk-unwrap-phase'
-    assert unwrap_wf.get_node('temporal_unwrap_boldref') is None
     metadata = unwrap_wf.get_node('metadata_to_jsons').inputs.in_dicts
     assert [meta['EchoTime'] for meta in metadata] == pytest.approx([0.015, 0.03, 0.045])
     edges = _edges(unwrap_wf)
